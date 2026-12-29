@@ -558,7 +558,11 @@ func (b *effectClockBatch) applyManeuverBoundary(scene *Scene, at Token, events 
 		if !ok {
 			continue
 		}
-		source, target := scene.Tokens[e.Source.ID], scene.Tokens[e.Target.ID]
+		source, ok := a.auraSource(scene)
+		if !ok || source.ID != e.Source.ID {
+			continue
+		}
+		target := scene.Tokens[e.Target.ID]
 		if source.ID == at.ID {
 			source = at
 		}
@@ -826,6 +830,9 @@ func (b *effectClockBatch) beginCombatAtAura(scene *Scene, stopped Token) (mapto
 	draft := old
 	draft.Entries = slices.Clone(draft.Entries)
 	for _, t := range []Token{stopped, e.Target, e.Source} {
+		if t.ID == "" {
+			continue
+		}
 		if !slices.ContainsFunc(draft.Entries, func(v maptools.InitiativeEntry) bool { return v.TokenID == t.ID }) {
 			draft.Entries = append(draft.Entries, maptools.InitiativeEntry{TokenID: t.ID})
 		}
@@ -1104,9 +1111,10 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 			}
 			if _, valid := m.actionStillValid(ss, scene); valid {
 				out.Name = ss.Ruleset.Registry.Actions[m.Wait.Action].Name
-				out.Reason = "Обязательная проверка при контакте с областью"
-				if out.TokenID != "" && m.Wait.Event.Target.ID == out.TokenID {
-					out.TargetName = t.Name
+				out.Reason = "Обязательная проверка при контакте с областью. Бросок без затрат"
+				if gm || tokenVisibleToPeer(p, respondent) && respondent.Opacity > 0 &&
+					tokenFloorID(scene, respondent) == currentFloorForPeer(p, scene) && tokenInVision(p, scene, v, respondent) {
+					out.TargetName = respondent.Name
 				}
 			} else {
 				out.Name = "Условия проверки изменились"

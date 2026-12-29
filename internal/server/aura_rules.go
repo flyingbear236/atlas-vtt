@@ -10,8 +10,8 @@ import (
 	"planar/internal/rulesource"
 )
 
-// A persistent circle can be bound to the acting token. Only this compact
-// configuration is authorable. Identity and encounter history are server-owned.
+// The circle uses a token or a map point as its center. Identity and
+// encounter history are server-owned.
 type auraRule struct {
 	Combat       string   `json:"combat,omitempty"`
 	Outside      string   `json:"outside,omitempty"`
@@ -31,8 +31,9 @@ type auraRule struct {
 
 type auraBinding struct {
 	auraRule
-	TokenID     string `json:"tokenId"`
+	TokenID     string `json:"tokenId,omitempty"`
 	CharacterID string `json:"characterId"`
+	PointPlayer bool   `json:"pointPlayer,omitempty"`
 	// The map is keyed by character, as are ordinary area grants. Multiple
 	// tokens of one character cannot multiply a bonus or bypass a cooldown.
 	Contacts  map[string]auraContact `json:"contacts,omitempty"`
@@ -393,9 +394,10 @@ func (ss *Session) auraTarget(a *auraBinding, source, target Token, combat ...bo
 		return false
 	}
 	if source.CharacterInstanceID == target.CharacterInstanceID {
-		return a.IncludeSelf && source.ID == target.ID
+		return a.IncludeSelf && (source.ID == "" || source.ID == target.ID)
 	}
-	npc, sourceNPC := ss.auraNPC(target), ss.auraNPC(source)
+	npc := ss.auraNPC(target)
+	sourceNPC := source.ID == "" && !a.PointPlayer || source.ID != "" && ss.auraNPC(source)
 	inCombat := len(combat) > 0 && combat[0]
 	if !inCombat && npc && sourceNPC {
 		return false
@@ -415,8 +417,15 @@ func (ss *Session) auraTarget(a *auraBinding, source, target Token, combat ...bo
 }
 
 func (a AreaEffect) auraSource(scene *Scene) (Token, bool) {
-	t, ok := scene.Tokens[a.Aura.TokenID]
-	return t, ok && t.CharacterInstanceID == a.Aura.CharacterID
+	return a.auraSourceAt(scene, time.Time{})
+}
+
+func (a AreaEffect) auraSourceAt(scene *Scene, at time.Time) (Token, bool) {
+	if a.Aura.TokenID == "" {
+		return Token{FloorID: a.FloorID, X: a.Center.X, Y: a.Center.Y, CharacterInstanceID: a.Aura.CharacterID}, true
+	}
+	t := scene.tokenAt(a.Aura.TokenID, at)
+	return t, t.ID != "" && t.CharacterInstanceID == a.Aura.CharacterID
 }
 
 func (a AreaEffect) auraRecipients() []string {
@@ -437,7 +446,7 @@ func (a AreaEffect) validateAura(ss *Session) error {
 	if r == nil {
 		return nil
 	}
-	if ss.Ruleset.Registry.mechanics == nil || defs.ValidateID(r.TokenID) != nil || defs.ValidateID(r.CharacterID) != nil || r.ElapsedMS < 0 ||
+	if ss.Ruleset.Registry.mechanics == nil || r.TokenID != "" && defs.ValidateID(r.TokenID) != nil || defs.ValidateID(r.CharacterID) != nil || r.ElapsedMS < 0 ||
 		len(r.Contacts) > defs.MaxCharacterInstances || (r.Action != "") != (a.EffectID == "") {
 		return fmt.Errorf("invalid aura binding")
 	}

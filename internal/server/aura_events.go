@@ -298,40 +298,7 @@ func (b *effectClockBatch) reconcileAuras() error {
 		scene := b.ss.Scenes[sid]
 		active := false
 		for i := len(scene.Areas) - 1; i >= 0; i-- {
-			a := scene.Areas[i]
-			if a.Aura == nil {
-				continue
-			}
-			t, ok := a.auraSource(scene)
-			if !ok {
-				b.areaStage(scene, slices.Delete(slices.Clone(scene.Areas), i, i+1))
-				continue
-			}
-			if floor := tokenFloorID(scene, t); a.FloorID != floor {
-				next := slices.Clone(scene.Areas)
-				next[i].FloorID = floor
-				b.areaStage(scene, next)
-			}
-			disabled := !a.Aura.active(b.ss.CombatSceneID == sid) || a.Paused
-			active = active || !disabled
-			now := b.auraClock(scene, a)
-			turn, round := combatAuraPeriod(scene)
-			for cid, c := range a.Aura.Contacts {
-				_, exists := b.ss.CharacterInstances[cid]
-				if !exists || !c.keep(a.Aura.auraRule, now, b.ss.CombatSceneID == sid, turn, round) {
-					delete(b.mutableAura(scene, i).Contacts, cid)
-				} else if disabled && c.Inside {
-					c.Inside = false
-					if a.Aura.periodicInside() {
-						c.NextMS = 0
-					}
-					if c.keep(a.Aura.auraRule, now, b.ss.CombatSceneID == sid, turn, round) {
-						b.mutableAura(scene, i).Contacts[cid] = c
-					} else {
-						delete(b.mutableAura(scene, i).Contacts, cid)
-					}
-				}
-			}
+			active = b.reconcileAuraBinding(scene, i) || active
 		}
 		if active {
 			for _, event := range b.ss.auraEventsAt(scene, nil, "membership", b.clockTime) {
@@ -342,6 +309,43 @@ func (b *effectClockBatch) reconcileAuras() error {
 		}
 	}
 	return nil
+}
+
+func (b *effectClockBatch) reconcileAuraBinding(scene *Scene, i int) bool {
+	a := scene.Areas[i]
+	if a.Aura == nil {
+		return false
+	}
+	t, ok := a.auraSource(scene)
+	if !ok {
+		b.areaStage(scene, slices.Delete(slices.Clone(scene.Areas), i, i+1))
+		return false
+	}
+	if floor := tokenFloorID(scene, t); a.FloorID != floor {
+		next := slices.Clone(scene.Areas)
+		next[i].FloorID = floor
+		b.areaStage(scene, next)
+	}
+	disabled := !a.Aura.active(b.ss.CombatSceneID == scene.ID) || a.Paused
+	now := b.auraClock(scene, a)
+	turn, round := combatAuraPeriod(scene)
+	for cid, c := range a.Aura.Contacts {
+		_, exists := b.ss.CharacterInstances[cid]
+		if !exists || !c.keep(a.Aura.auraRule, now, b.ss.CombatSceneID == scene.ID, turn, round) {
+			delete(b.mutableAura(scene, i).Contacts, cid)
+		} else if disabled && c.Inside {
+			c.Inside = false
+			if a.Aura.periodicInside() {
+				c.NextMS = 0
+			}
+			if c.keep(a.Aura.auraRule, now, b.ss.CombatSceneID == scene.ID, turn, round) {
+				b.mutableAura(scene, i).Contacts[cid] = c
+			} else {
+				delete(b.mutableAura(scene, i).Contacts, cid)
+			}
+		}
+	}
+	return !disabled
 }
 
 // The state cache is keyed by the committed character revision. A movement

@@ -223,8 +223,8 @@ func (events *npcEffectThreats) area(ss *Session, scene *Scene, area AreaEffect,
 		}
 		origin := area.Center
 		if area.Aura != nil {
-			source := scene.tokenAt(area.Aura.TokenID, at)
-			if source.ID == "" {
+			source, ok := area.auraSourceAt(scene, at)
+			if !ok {
 				continue
 			}
 			origin = auraPoint(source)

@@ -155,6 +155,7 @@ func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Memb
 	floor := tokenFloorID(scene, actor)
 	from := geom.ScenePoint{X: actor.X, Y: actor.Y}
 	point := ActionMapPoint{FloorID: floor}
+	var carrierID string
 	switch plan.selector {
 	case "select(point)":
 		if req.Point == nil || req.Target != nil {
@@ -170,6 +171,9 @@ func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Memb
 			return fmt.Errorf("Токен цели недоступен. Выберите цель заново")
 		}
 		point = ActionMapPoint{tokenFloorID(scene, target), geom.ScenePoint{X: target.X, Y: target.Y}}
+		if plan.hasAura {
+			carrierID = target.ID
+		}
 	case "select(door)":
 		if req.Target == nil || req.Point != nil {
 			return fmt.Errorf("Выберите дверь")
@@ -200,14 +204,14 @@ func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Memb
 		}
 		// The click supplies a heading, not a destination. The area applies
 		// its own line of effect from the actor to each recipient.
-		r.spatial = actionSpatialContext{scene, actor, point, true}
+		r.spatial = actionSpatialContext{scene: scene, actor: actor, point: point, hasPoint: true}
 		return nil
 	}
 	eventTarget := plan.selector == "select(character)" && r.callContext != nil && req.TargetTokenID == r.callContext.eventTargetTokenID && req.TargetTokenID != ""
 	if scene.ObstacleSettings.FieldOfView && !eventTarget && !r.areaTarget(req.Target) && !actorSeesActionPoint(ss, scene, actor, actionSightPoint(from, point.ScenePoint, plan.selector == "select(door)")) {
 		return fmt.Errorf(targetOutsideVision)
 	}
-	r.spatial = actionSpatialContext{scene, actor, point, true}
+	r.spatial = actionSpatialContext{scene: scene, actor: actor, point: point, hasPoint: true, carrierID: carrierID}
 	if !scene.ObstacleSettings.SpatialActions || plan.spatialPolicy.ignore || plan.spatialPolicy.disabled ||
 		plan.movement != nil && plan.movement.kind == "place" && plan.selector == "select(point)" {
 		if old := r.spatialPrevious; old != nil && old.SpatialEffects != nil && sameSpatialRequest(old.Request, req) {

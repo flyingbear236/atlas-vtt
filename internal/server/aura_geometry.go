@@ -238,93 +238,97 @@ func (ss *Session) auraEventsAt(scene *Scene, move *auraPath, reason string, at 
 	var events []auraEvent
 	inCombat := ss.CombatSceneID == scene.ID
 	for _, a := range scene.Areas {
-		if a.Aura == nil || a.Paused || !a.Aura.active(inCombat) {
-			continue
-		}
-		src, ok := a.auraSource(scene)
-		if !ok {
-			continue
-		}
-		src = scene.tokenAt(src.ID, at)
-		source := auraPath{src, src}
-		var only string
-		if move != nil {
-			if move.From.ID == src.ID {
-				source = *move
-			} else {
-				only = move.From.CharacterInstanceID
-				if only == "" || !ss.auraTarget(a.Aura, src, move.From, inCombat) {
-					continue
-				}
-			}
-		}
-		floor := tokenFloorID(scene, source.To)
-		radius := a.radiusWorld(scene)
-		if !(radius > 0 && radius <= maxAreaWorldRadius) {
-			continue
-		}
-		bounds := SceneRegion{Left: min(src.X, source.To.X) - radius, Right: max(src.X, source.To.X) + radius, Top: min(src.Y, source.To.Y) - radius, Bottom: max(src.Y, source.To.Y) + radius}
-		groups := map[string][]auraPath{}
-		add := func(t Token) {
-			if tokenFloorID(scene, t) != floor || !ss.auraTarget(a.Aura, src, t, inCombat) {
-				return
-			}
-			path := auraPath{t, t}
-			if move != nil && move.From.ID == t.ID {
-				path = *move
-			}
-			if max(t.X, path.To.X) < bounds.Left || min(t.X, path.To.X) > bounds.Right || max(t.Y, path.To.Y) < bounds.Top || min(t.Y, path.To.Y) > bounds.Bottom {
-				return
-			}
-			groups[t.CharacterInstanceID] = append(groups[t.CharacterInstanceID], path)
-		}
-		if only != "" {
-			add(move.From)
-			for ref := range ss.characterReferences[only] {
-				if ref.SceneID == scene.ID && ref.TokenID != move.From.ID {
-					add(scene.tokenAt(ref.TokenID, at))
-				}
-			}
-		} else {
-			for _, t := range scene.ensureRuntime().queryAt(bounds, at) {
-				add(t)
-			}
-		}
-		if len(groups) > 0 {
-			w := a.barriers(ss, scene, floor)
-			for cid, targets := range groups {
-				if !inCombat && move != nil && scene.NPCBehavior != nil {
-					scene.npcWork.AuraPairs += uint64(len(targets))
-				}
-				if len(targets) > 1 {
-					slices.SortFunc(targets, func(a, b auraPath) int { return strings.Compare(a.From.ID, b.From.ID) })
-				}
-				events = auraCrossings(events, a.ID, radius, w, source, targets, a.Aura.Contacts[cid].Inside, reason)
-			}
-		}
-		if move == nil {
-			for cid, c := range a.Aura.Contacts {
-				if !c.Inside || len(groups[cid]) != 0 {
-					continue
-				}
-				// A floor change or teleport outside the search rectangle
-				// still has a destination pose. Removal only drops the link.
-				target := Token{CharacterInstanceID: cid}
-				for ref := range ss.characterReferences[cid] {
-					if ref.SceneID == scene.ID {
-						t := scene.tokenAt(ref.TokenID, at)
-						if ss.auraTarget(a.Aura, src, t, inCombat) && (target.ID == "" || t.ID < target.ID) {
-							target = t
-						}
-					}
-				}
-				events = append(events, auraEvent{0, a.ID, src, target, false, reason})
-			}
-		}
+		events = ss.appendAuraEventsAt(events, scene, a, move, reason, at, inCombat)
 	}
 	sortAuraEvents(events)
 	if inCombat && len(events) > 1 {
 		sortCombatAuraEvents(scene, events)
+	}
+	return events
+}
+
+func (ss *Session) appendAuraEventsAt(events []auraEvent, scene *Scene, a AreaEffect, move *auraPath, reason string, at time.Time, inCombat bool) []auraEvent {
+	if a.Aura == nil || a.Paused || !a.Aura.active(inCombat) {
+		return events
+	}
+	src, ok := a.auraSourceAt(scene, at)
+	if !ok {
+		return events
+	}
+	source := auraPath{src, src}
+	var only string
+	if move != nil {
+		if move.From.ID == src.ID {
+			source = *move
+		} else {
+			only = move.From.CharacterInstanceID
+			if only == "" || !ss.auraTarget(a.Aura, src, move.From, inCombat) {
+				return events
+			}
+		}
+	}
+	floor := tokenFloorID(scene, source.To)
+	radius := a.radiusWorld(scene)
+	if !(radius > 0 && radius <= maxAreaWorldRadius) {
+		return events
+	}
+	bounds := SceneRegion{Left: min(src.X, source.To.X) - radius, Right: max(src.X, source.To.X) + radius, Top: min(src.Y, source.To.Y) - radius, Bottom: max(src.Y, source.To.Y) + radius}
+	groups := map[string][]auraPath{}
+	add := func(t Token) {
+		if tokenFloorID(scene, t) != floor || !ss.auraTarget(a.Aura, src, t, inCombat) {
+			return
+		}
+		path := auraPath{t, t}
+		if move != nil && move.From.ID == t.ID {
+			path = *move
+		}
+		if max(t.X, path.To.X) < bounds.Left || min(t.X, path.To.X) > bounds.Right || max(t.Y, path.To.Y) < bounds.Top || min(t.Y, path.To.Y) > bounds.Bottom {
+			return
+		}
+		groups[t.CharacterInstanceID] = append(groups[t.CharacterInstanceID], path)
+	}
+	if only != "" {
+		add(move.From)
+		for ref := range ss.characterReferences[only] {
+			if ref.SceneID == scene.ID && ref.TokenID != move.From.ID {
+				add(scene.tokenAt(ref.TokenID, at))
+			}
+		}
+	} else {
+		for _, t := range scene.ensureRuntime().queryAt(bounds, at) {
+			add(t)
+		}
+	}
+	if len(groups) > 0 {
+		w := a.barriers(ss, scene, floor)
+		for cid, targets := range groups {
+			if !inCombat && move != nil && scene.NPCBehavior != nil {
+				scene.npcWork.AuraPairs += uint64(len(targets))
+			}
+			if len(targets) > 1 {
+				slices.SortFunc(targets, func(a, b auraPath) int { return strings.Compare(a.From.ID, b.From.ID) })
+			}
+			events = auraCrossings(events, a.ID, radius, w, source, targets, a.Aura.Contacts[cid].Inside, reason)
+		}
+	}
+	if move == nil {
+		for cid, c := range a.Aura.Contacts {
+			if !c.Inside || len(groups[cid]) != 0 {
+				continue
+			}
+			// A floor change or teleport outside the search rectangle
+			// still has a destination pose. Removal only drops the link.
+			target := Token{CharacterInstanceID: cid}
+			for ref := range ss.characterReferences[cid] {
+				if ref.SceneID == scene.ID {
+					t := scene.tokenAt(ref.TokenID, at)
+					if ss.auraTarget(a.Aura, src, t, inCombat) && (target.ID == "" || t.ID < target.ID) {
+						target = t
+					}
+				}
+			}
+			events = append(events, auraEvent{0, a.ID, src, target, false, reason})
+		}
 	}
 	return events
 }

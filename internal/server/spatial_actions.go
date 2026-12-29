@@ -45,10 +45,11 @@ type areaPlan struct {
 }
 
 type actionSpatialContext struct {
-	scene    *Scene
-	actor    Token
-	point    ActionMapPoint
-	hasPoint bool
+	scene     *Scene
+	actor     Token
+	point     ActionMapPoint
+	hasPoint  bool
+	carrierID string
 }
 
 func spatialUnit(unit string) float64 {
@@ -78,8 +79,8 @@ func validateDistanceFormula(raw any) error {
 
 func (s RulesetSnapshot) validateArea(raw any, selector string) error {
 	f, ok := raw.(map[string]any)
-	if !ok || f["aura"] == nil && selector != "select(point)" || f["aura"] != nil && selector != "self" {
-		return fmt.Errorf("area requires select(point), dynamic aura requires self")
+	if !ok || selector != "select(point)" && (f["aura"] == nil || selector != "self" && selector != "select(character)") {
+		return fmt.Errorf("Выберите точку для области, для ауры также можно выбрать себя или персонажа")
 	}
 	for k := range f {
 		switch k {
@@ -281,7 +282,7 @@ func (d *distancePlan) meters(frame *ExpressionFrame) (float64, error) {
 }
 
 func (p compiledAction) spatial() bool {
-	return p.areaCall != nil || p.requiresLinkTokens() || p.rangeLimit != nil || (p.selector == "select(point)" || p.selector == "select(door)") ||
+	return p.areaCall != nil || p.hasAura || p.requiresLinkTokens() || p.rangeLimit != nil || (p.selector == "select(point)" || p.selector == "select(door)") ||
 		p.spatialPolicy.enabled || p.spatialPolicy.category != "" || p.targetNeighbor != nil && !p.callOnly
 }
 
@@ -301,7 +302,7 @@ func (r *actionExecution) checkSpatial(plan compiledAction, req ActionExecutionR
 		}
 		return nil
 	}
-	if plan.areaCall != nil && plan.selector == "self" {
+	if (plan.areaCall != nil || plan.hasAura) && plan.selector == "self" {
 		if scene.MapTools.Calibration.MetersPerUnit <= 0 {
 			return fmt.Errorf("Масштаб сцены не задан")
 		}
@@ -310,7 +311,7 @@ func (r *actionExecution) checkSpatial(plan compiledAction, req ActionExecutionR
 	if !r.spatial.hasPoint {
 		return fmt.Errorf("Выберите цель на карте")
 	}
-	if plan.rangeLimit != nil || plan.selector == "select(point)" {
+	if plan.rangeLimit != nil || plan.selector == "select(point)" || plan.hasAura {
 		d, ok := scene.MapTools.Calibration.DistanceMeters(geom.ScenePoint{X: r.spatial.actor.X, Y: r.spatial.actor.Y}, r.spatial.point.ScenePoint)
 		if !ok {
 			return fmt.Errorf("Масштаб сцены не задан")
@@ -431,14 +432,21 @@ func captureAreaSource(frame *ExpressionFrame, def *compiledEffect) (capturedFie
 }
 
 func (r *actionExecution) createArea(p *areaPlan, prefix string) error {
-	if p.aura != nil {
+	carrierID := r.spatial.carrierID
+	centerCharacterID := r.spatial.actor.CharacterInstanceID
+	if carrierID != "" {
+		centerCharacterID = r.refs["target"].CharacterID
+	}
+	if !r.spatial.hasPoint {
+		if p.aura == nil {
+			return fmt.Errorf("area requires map point")
+		}
 		actor := r.spatial.actor
 		if actor.ID == "" || r.spatial.scene == nil {
 			return fmt.Errorf("Для ауры выберите токен исполнителя")
 		}
+		carrierID = actor.ID
 		r.spatial.point = ActionMapPoint{tokenFloorID(r.spatial.scene, actor), auraPoint(actor)}
-	} else if !r.spatial.hasPoint {
-		return fmt.Errorf("area requires map point")
 	}
 	scene := r.spatial.scene
 	radius, err := p.radius.meters(r.frame)
@@ -487,7 +495,10 @@ func (r *actionExecution) createArea(p *areaPlan, prefix string) error {
 	}
 	a.AreaSpatial = p.AreaSpatial
 	if p.aura != nil {
-		a.Aura = &auraBinding{auraRule: *p.aura, TokenID: r.spatial.actor.ID, CharacterID: r.spatial.actor.CharacterInstanceID}
+		a.Aura = &auraBinding{auraRule: *p.aura, TokenID: carrierID, CharacterID: centerCharacterID}
+		if carrierID == "" {
+			a.Aura.PointPlayer = !r.session.auraNPC(r.spatial.actor)
+		}
 	}
 	recipients := a.recipients(scene, r.session.Ruleset.obstaclePlan)
 	if len(recipients) > maxAreaRecipients {
@@ -864,16 +875,23 @@ func projectAreas(ss *Session, scene *Scene, player bool, floor string, region *
 	}
 	for _, a := range scene.Areas {
 		if a.Aura != nil {
-			t, ok := a.auraSource(scene)
+			t, ok := a.auraSourceAt(scene, now)
 			if !ok {
 				continue
 			}
-			t = scene.tokenAt(t.ID, now)
 			a.Center, a.FloorID = auraPoint(t), tokenFloorID(scene, t)
-			if player && (!a.Visible || !a.Aura.active(ss.CombatSceneID == scene.ID) || a.Paused ||
-				a.FloorID != floor || t.Hidden || t.Opacity <= 0 || !view.seesToken(scene, t, false) ||
-				!renderAllowsToken(scene.Floors[a.FloorID], t) || region != nil && !tokenIntersectsRegion(t, *region)) {
-				continue
+			if player {
+				if a.Paused || !a.Aura.active(ss.CombatSceneID == scene.ID) {
+					continue
+				}
+				if a.Aura.TokenID == "" {
+					if !areaVisibleToPlayer(ss, scene, a, floor, region, view) {
+						continue
+					}
+				} else if !a.Visible || a.FloorID != floor || t.Hidden || t.Opacity <= 0 || !view.seesToken(scene, t, false) ||
+					!renderAllowsToken(scene.Floors[a.FloorID], t) || region != nil && !tokenIntersectsRegion(t, *region) {
+					continue
+				}
 			}
 		} else if player && !areaVisibleToPlayer(ss, scene, a, floor, region, view) {
 			continue
@@ -894,6 +912,9 @@ func projectAreas(ss *Session, scene *Scene, player bool, floor string, region *
 				})) {
 					v.Name = ""
 				}
+			}
+			if !player && a.Aura != nil && v.Name == "" {
+				v.Name = ss.Ruleset.Registry.Actions[a.ActionID].Name
 			}
 			if a.Aura == nil && !a.Paused {
 				v.spatialPreview = ss.spatialPreview(v.Name, a.CrossingEffects, a.ActorEffects, a.TargetEffects, true, scene.ObstacleSettings.SpatialActions, player)

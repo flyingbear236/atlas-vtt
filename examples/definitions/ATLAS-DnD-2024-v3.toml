@@ -3042,6 +3042,100 @@ stat.str.base = 28
 stat.ac_override.base = 18
 actions = ["action.common", "action.large_bite", "action.swallow_confirmed", "action.release_swallowed"]
 
+[effect.flumph_scent]
+name = "Едкий запах"
+application = ["area"]
+target = "stat.hindered"
+formula = "true"
+stack = "unique"
+
+[action.flumph_scent]
+name = "Пахучая метка"
+description = "Укажите носителя в пределах 15 футов. В течение минуты в круге радиусом 5 футов вокруг него атаки с помехой, в том числе у носителя. Это игровой пример ауры. Особые защиты ГМ учитывает вручную."
+target = "select(character)"
+range = {formula="15", unit="ft"}
+ui = {tab="actions", section="Тактика", view="list"}
+modes.use = {name="Выбрать носителя", cost={act=1}}
+area = {shape="circle", radius={formula="5", unit="ft"}, duration=60, effect="effect.flumph_scent", aura={trigger="inside", targets="all", include_self=true}}
+
+[preset.flumph]
+name = "Фламф"
+kind = "monster"
+folder = "D&D 2024/Первая встреча"
+description = "Пахучая метка следует за выбранным носителем. ГМ выбирает особые защиты и момент досрочного снятия."
+stat.hits.base = 7
+stat.speed.base = 30
+actions = ["action.common", "action.flumph_scent"]
+
+[action.area_contact_dodge]
+name = "Ловкость СЛ 13"
+description = "Обязательный спасбросок без затрат. При провале ГМ решает, возможен ли захват. При успехе участник выбирает допустимую позицию по сцене."
+call_only = true
+target = "self"
+roll = "1d20 + stat.trained_dex.bonus"
+roll_info = {kind="save", face=true}
+outcomes = [
+  {id="dodge", name="Уклонение", when="roll >= 13", message="{actor.name} уклоняется. ГМ разрешает допустимую позицию."},
+  {id="caught", name="Провал", when="roll < 13", message="{actor.name} не уклоняется. Если возможен захват, остановите манёвр и подтвердите захват отдельной командой."}
+]
+
+[action.djinni_whirlwind]
+name = "Вихрь джинна"
+description = "Укажите центр в пределах 60 футов. Вход в круг радиусом 5 футов требует спасброска Ловкости СЛ 13. ГМ переносит центр в «Области», назначает проверку при попадании в новую область и решает, возможен ли захват."
+target = "select(point)"
+range = {formula="60", unit="ft"}
+ui = {tab="actions", section="Тактика", view="list"}
+modes.use = {name="Вихрь джинна", cost={act=1}}
+area = {shape="circle", radius={formula="5", unit="ft"}, duration=60, category="magic", aura={trigger="enter", targets="opposite", combat="manual", outside="off", continuation="choice", action="action.area_contact_dodge"}}
+
+[action.whirlwind_hold]
+name = "Подтвердить захват вихрем"
+description = "После провала проверки и решения ГМа выберите жертву в пределах 10 футов от джинна. Связь с джинном занимает одно место. Если центр вихря далеко от джинна, положение жертвы и перенос определяет ГМ."
+target = "select(character)"
+target_when = "condition.can_attack"
+range = {formula="10", unit="ft"}
+ui = {tab="actions", section="Тактика", view="list"}
+modes.use = {name="Выбрать жертву", cost={}}
+grant = {effect="effect.carried_hold", duration=-1}
+message = "{target.name} удерживается и следует за джинном."
+
+[preset.djinni]
+name = "Джинн"
+kind = "monster"
+folder = "D&D 2024/Первая встреча"
+description = "Ставьте и перемещайте вихрь. Захват и безопасную позицию после уклонения подтверждает ГМ. При рассеивании вихря отпустите удерживаемого."
+stat.hits.base = 161
+stat.speed.base = 30
+actions = ["action.common", "action.djinni_whirlwind", "action.whirlwind_hold", "action.release_hold"]
+
+[action.cube_contact]
+name = "Опасная граница куба"
+description = "Круг радиусом 5 футов следует за кубом. При контакте игрок бросает Ловкость СЛ 13. ГМ решает, позволяет ли обстановка уклониться или поглотить жертву."
+target = "self"
+ui = {tab="actions", section="Тактика", view="list"}
+modes.use = {name="Активировать", cost={act=1}}
+area = {shape="circle", radius={formula="5", unit="ft"}, duration=60, color="#b9d18a", aura={trigger="enter", targets="opposite", combat="manual", outside="off", continuation="choice", action="action.area_contact_dodge"}}
+
+[action.cube_engulf]
+name = "Подтвердить поглощение"
+description = "После контакта и решения ГМа выберите жертву в пределах 10 футов. Два места. В начале хода куба жертва получает 6 кислотного урона до защиты. Выход и освобождение определяет ГМ и снимает эффект «Внутри держателя»."
+target = "select(character)"
+target_when = "condition.can_attack"
+range = {formula="10", unit="ft"}
+ui = {tab="actions", section="Тактика", view="list"}
+modes.use = {name="Выбрать жертву", cost={}}
+grant = {effect="effect.swallowed", duration=-1, clock={at="turn_start", of="source"}}
+message = "{target.name} следует за кубом. Кислота действует в начале хода куба."
+
+[preset.gelatinous_cube]
+name = "Желатиновый куб"
+kind = "monster"
+folder = "D&D 2024/Первая встреча"
+description = "При контакте разыграйте уклонение или поглощение. Пассажиры следуют за кубом. ГМ решает, как выходят жертвы и что они видят."
+stat.hits.base = 84
+stat.speed.base = 15
+actions = ["action.common", "action.cube_contact", "action.cube_engulf"]
+
 [preset.wolf]
 name = "Волк"
 appearance = { species="wolf", outfit="none" }

@@ -79,7 +79,7 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 	response["spatial"] = spatial
 	var rangeMeters float64
 	if spatial {
-		if (plan.rangeLimit != nil || selector == "select(point)") && a.scene.MapTools.Calibration.MetersPerUnit <= 0 {
+		if (plan.rangeLimit != nil || selector == "select(point)" || plan.hasAura) && a.scene.MapTools.Calibration.MetersPerUnit <= 0 {
 			response["error"] = "Масштаб сцены не задан"
 			return
 		}

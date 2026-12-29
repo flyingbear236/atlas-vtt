@@ -171,8 +171,18 @@ func (s *Server) npcTravelStep(r *npcRoute, from Token, point geom.ScenePoint, s
 // manual trajectory invalidates and rebuilds affected schedules after it
 // commits. This check is also a guard for externally replaced poses.
 func matchingNPCContact(scene *Scene, mover string, event auraEvent, at time.Time) bool {
+	if event.Source.ID == "" {
+		a, ok := findAura(scene, event.AreaID)
+		if !ok {
+			return false
+		}
+		t, ok := a.auraSourceAt(scene, at)
+		if !ok || t.ID != "" || t.FloorID != event.Source.FloorID || auraPoint(t) != auraPoint(event.Source) {
+			return false
+		}
+	}
 	for _, t := range []Token{event.Source, event.Target} {
-		if t.ID == mover {
+		if t.ID == "" || t.ID == mover {
 			continue
 		}
 		cur := scene.tokenAt(t.ID, at)

@@ -490,6 +490,32 @@ func (b *effectClockBatch) reconcileEditedArea(scene *Scene, a AreaEffect, remov
 	return b.reconcileAreaScope(true, scope)
 }
 
+func (b *effectClockBatch) reconcilePointAuraEdit(scene *Scene, i int, before AreaEffect) error {
+	a := scene.Areas[i]
+	scope := map[string]bool{}
+	for cid, contact := range before.Aura.Contacts {
+		if contact.Inside {
+			scope[cid] = true
+		}
+	}
+	if b.reconcileAuraBinding(scene, i) {
+		a = scene.Areas[i]
+		inCombat := b.ss.CombatSceneID == scene.ID
+		events := b.ss.appendAuraEventsAt(nil, scene, a, nil, "placement", b.clockTime, inCombat)
+		sortAuraEvents(events)
+		// Editing the map moves no token. Resolve automatic contacts at
+		// the destination and preserve the ordinary manual check policies.
+		apply := a.Center != before.Center && (!inCombat || a.Aura.Combat == "auto" || a.Aura.Action == "")
+		for _, event := range events {
+			scope[event.Target.CharacterInstanceID] = true
+			if _, err := b.acceptAuraContact(scene, event, apply); err != nil {
+				return err
+			}
+		}
+	}
+	return b.reconcileAreaScope(true, scope)
+}
+
 // Membership is computed from authoritative token centers and deduplicated
 // across aliases. The persisted grants are removed when the zone disappears.
 // A single pass only runs when a scene revision or a zone changes; the regular
@@ -1120,7 +1146,8 @@ func (b *effectClockBatch) editAreaGeometry(scene *Scene, id, floor string, patc
 	if i < 0 || scene.Areas[i].FloorID != floor || scene.Areas[i].GeometryRevision != patch.Revision {
 		return fmt.Errorf("Область уже изменена или находится на другом этаже")
 	}
-	a := scene.Areas[i]
+	before := scene.Areas[i]
+	a := before
 	a.Center, a.RadiusMeters, a.AreaSpatial = patch.Center, patch.RadiusMeters, patch.AreaSpatial
 	if a.Aura != nil {
 		if patch.AuraDisabled != nil {
@@ -1131,7 +1158,12 @@ func (b *effectClockBatch) editAreaGeometry(scene *Scene, id, floor string, patc
 		if err := a.validateAura(b.ss); err != nil {
 			return err
 		}
-		a.Center = scene.Areas[i].Center
+		if a.Aura.TokenID != "" {
+			a.Center = scene.Areas[i].Center
+		} else if !a.Paused && a.Center == before.Center && a.RadiusMeters == before.RadiusMeters &&
+			a.Aura.Disabled == before.Aura.Disabled && reflect.DeepEqual(a.AreaSpatial, before.AreaSpatial) {
+			return nil
+		}
 	}
 	a.GeometryRevision++
 	a.Paused = false
@@ -1145,7 +1177,13 @@ func (b *effectClockBatch) editAreaGeometry(scene *Scene, id, floor string, patc
 		b.clockTime = time.Now()
 	}
 	b.areaStage(scene, next)
-	if err := b.reconcileEditedArea(scene, a, false); err != nil {
+	var err error
+	if a.Aura != nil && a.Aura.TokenID == "" {
+		err = b.reconcilePointAuraEdit(scene, i, before)
+	} else {
+		err = b.reconcileEditedArea(scene, a, false)
+	}
+	if err != nil {
 		return err
 	}
 	// Reconciliation can also remove areas whose source disappeared.

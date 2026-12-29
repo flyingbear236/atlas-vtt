@@ -146,7 +146,7 @@ export class MapToolsRuntime{
   this.areaPanel.hidden=true;
   this.panels.append(this.areaPanel);
   this.buildManualAreaUI();
-  this.areaList=el('div',{class:'map-area-list'});this.areaPanel.append(el('strong',{},'Области воздействия'),this.manualAreaForm,this.areaGeometryForm,this.areaList);
+  this.areaList=el('div',{class:'map-area-list'});this.areaPanel.append(el('strong',{},'Области воздействия'),this.areaList,this.areaGeometryForm,this.manualAreaForm);
   this.brush=el('div',{class:'map-tool-panel map-brush-panel'});this.brush.hidden=true;this.panels.append(this.brush);this.swatches=el('div',{class:'map-swatches'});const palette=el('div',{class:'map-brush-palette'});
   const close=button('×','Закрыть кисть',()=>{this.deactivate();this.refreshUI();this.board.focus();});
   close.setAttribute('aria-label','Закрыть кисть');
@@ -272,7 +272,7 @@ export class MapToolsRuntime{
   if(this.auraDisabled){
    this.auraDisabled.parentElement.hidden=!area.aura;
    this.auraDisabled.checked=!!area.aura?.disabled;
-   this.applyAreaGeometry.textContent=area.aura?'Применить к ауре':'Указать центр';
+   this.applyAreaGeometry.textContent=area.anchorTokenId?'Применить к ауре':area.aura?'Перенести центр ауры':'Указать центр';
    for(const control of [this.areaGeometryVision,...['actions','actorEffects','targetEffects','crossingEffects'].map(k=>this.areaGeometryPolicy[k])])control.parentElement.hidden=!!area.aura;
   }
   this.areaGeometryRadius.value=String(area.radiusMeters);
@@ -286,16 +286,18 @@ export class MapToolsRuntime{
   const area=this.areaEdit,radiusMeters=Number(this.areaGeometryRadius.value);
   if(!area||area.floorId!==this.getFloor()||!this.allowed('areaGeometry'))return;
   if(!(radiusMeters>0&&Number.isFinite(radiusMeters))){this.toast('Введите положительный размер области');return;}
-  if(area.aura){
-   const areaGeometry={revision:area.geometryRevision||0,center:area.center,radiusMeters,category:this.areaGeometryCategory.value.trim(),
-    ignoreObstacles:this.areaGeometryIgnore.checked,publicPreview:this.areaGeometryPolicy.publicPreview.checked,auraDisabled:this.auraDisabled.checked};
+  const geometry={revision:area.geometryRevision||0,radiusMeters,category:this.areaGeometryCategory.value.trim(),
+   ignoreObstacles:this.areaGeometryIgnore.checked,publicPreview:this.areaGeometryPolicy.publicPreview.checked};
+  if(area.aura)geometry.auraDisabled=this.auraDisabled.checked;
+  if(area.aura&&area.anchorTokenId){
+   const areaGeometry={...geometry,center:area.center};
    if(this.queue('areaGeometrySet',{areaId:area.id,areaGeometry})){this.areaEdit=null;this.areaGeometryForm.hidden=true;}
    return;
   }
   if(!this.beforeActivate())return;
   this.deactivate();
-  this.areaGeometryDraft={areaId:area.id,revision:area.geometryRevision||0,radiusMeters,...area.spatial,
-   category:this.areaGeometryCategory.value.trim(),blocksVision:this.areaGeometryVision.checked,ignoreObstacles:this.areaGeometryIgnore.checked,...this.readAreaPolicy(this.areaGeometryPolicy)};
+  this.areaGeometryDraft=area.aura?{areaId:area.id,...geometry}:{areaId:area.id,...area.spatial,...geometry,
+   blocksVision:this.areaGeometryVision.checked,...this.readAreaPolicy(this.areaGeometryPolicy)};
   this.mode='areaGeometry';
   this.board.style.setProperty('--map-tool-cursor','crosshair');
   this.areaPanel.hidden=true;
@@ -529,7 +531,7 @@ export class MapToolsRuntime{
  refreshToken(force=false){const settings=settingsOf(this.getState()),t=this.getSelected(),visible=this.isGM()&&!!t&&!!settings.calibration?.metersPerUnit;this.physicalLabel.hidden=!visible;this.physicalInput.disabled=!visible;if(!visible)return;this.physicalInput.setAttribute('aria-label',`Диаметр выбранного токена (${UNIT_LABEL[settings.unit]})`);this.physicalLabel.firstChild.textContent=`Диаметр выбранного токена (${UNIT_LABEL[settings.unit]})`;const size=Number(document.getElementById('tokenSize').value);this.physicalInput.min=String(physicalDistance(MIN_TOKEN_SIZE,settings));this.physicalInput.max=String(physicalDistance(MAX_TOKEN_SIZE,settings));if(force||this.physicalUnit!==settings.unit||document.activeElement!==this.physicalInput)this.physicalInput.value=String(physicalDistance(size||t.size,settings));this.physicalUnit=settings.unit;}
  refreshBrush(){this.brush.hidden=this.mode!=='pen';for(const b of this.swatches.children)b.classList.toggle('active',b.dataset.color===this.color);}
  allowed(mode){const settings=settingsOf(this.getState());if(!this.getState()||!this.context||mode==='erase')return false;if(mode==='calibrate')return this.isGM();if(mode==='area'||mode==='areaGeometry')return this.isGM()&&settings.calibration?.metersPerUnit>0;if(mode==='pen')return this.ready&&(this.isGM()||!settings.blockDrawing);if(mode==='laser')return this.isGM()||!settings.blockLaser;return true;}
- refreshUI(){const state=this.getState(),settings=settingsOf(state),gm=this.isGM();this.root.hidden=!state;this.refreshCombatHUD();this.refreshCombatSettings();if(!state)return;const rulerKey=`${settings.calibration?.metersPerUnit}/${settings.unit}/${gm}`;if(this.rulerKey!==rulerKey){this.rulerKey=rulerKey;this.transientDirty=true;}this.areasButton.hidden=!gm;if(!gm)this.areaPanel.hidden=true;const areaKey=JSON.stringify([state.areas||[],gm]);if(areaKey!==this.areaKey){this.areaKey=areaKey;this.areaList.replaceChildren();if(gm){if(!state.areas?.length)this.areaList.append(el('p',{class:'muted'},'Нет активных областей'));for(const a of state.areas||[]){const row=el('div',{class:'map-initiative-row'});const label=el('span',{},`${a.anchorTokenId?'Аура · '+(state.tokens?.[a.anchorTokenId]?.name||'персонаж')+' · ':''}${a.inspection?.name||a.effectId||a.aura?.action||'Область'} · ${state.floors?.[a.floorId]?.name||'Этаж'} · ${a.radiusMeters} м · ${a.remainingMs<0?'∞':a.remainingMs/1000+' с'}${a.visible?'':' · скрыта'}${a.paused?' · приостановлена':''}`);row.append(label);if(a.actionId)row.append(button('Действие','Редактировать действие в рулсете',()=>this.editAreaAction(a.actionId)));if(a.effectId)row.append(button('Эффект','Редактировать эффект в рулсете',()=>this.editAreaDefinition(a.effectId)));row.append(button('Геометрия','Изменить размер и положение области',()=>this.editAreaGeometry(a)));row.append(button('×','Удалить область',()=>{if(confirm('Удалить область воздействия?'))this.queue('areaDelete',{areaId:a.id});}));this.areaList.append(row);}}}if(gm)this.refreshManualOptions(state.manualAreaOptions);this.rulerHelp.hidden=this.mode!=='ruler'||!!settings.calibration?.metersPerUnit;this.rulerHelpText.textContent=gm?'Масштаб не задан. Откройте «Карта и масштаб» и задайте его по известному расстоянию.':'Масштаб сцены ещё не задан ведущим.';this.rulerHelpAction.hidden=!gm;
+ refreshUI(){const state=this.getState(),settings=settingsOf(state),gm=this.isGM();this.root.hidden=!state;this.refreshCombatHUD();this.refreshCombatSettings();if(!state)return;const rulerKey=`${settings.calibration?.metersPerUnit}/${settings.unit}/${gm}`;if(this.rulerKey!==rulerKey){this.rulerKey=rulerKey;this.transientDirty=true;}this.areasButton.hidden=!gm;if(!gm)this.areaPanel.hidden=true;const areaKey=JSON.stringify([state.areas||[],gm]);if(areaKey!==this.areaKey){this.areaKey=areaKey;this.areaList.replaceChildren();if(gm){if(!state.areas?.length)this.areaList.append(el('p',{class:'muted'},'Нет активных областей'));for(const a of state.areas||[]){const row=el('div',{class:'map-initiative-row'});const label=el('span',{},`${a.aura?(a.anchorTokenId?'Носитель · '+(state.tokens?.[a.anchorTokenId]?.name||'персонаж')+' · ':'Центр на карте · '):''}${a.name||a.inspection?.name||'Область'} · ${state.floors?.[a.floorId]?.name||'Этаж'} · ${a.radiusMeters} м · ${a.remainingMs<0?'∞':a.remainingMs/1000+' с'}${a.visible?'':' · скрыта'}${a.paused?' · приостановлена':''}`);row.append(label);if(a.actionId)row.append(button('Действие','Редактировать действие в рулсете',()=>this.editAreaAction(a.actionId)));if(a.effectId)row.append(button('Эффект','Редактировать эффект в рулсете',()=>this.editAreaDefinition(a.effectId)));row.append(button('Геометрия','Изменить размер и положение области',()=>this.editAreaGeometry(a)));row.append(button('×','Удалить область',()=>{if(confirm('Удалить область воздействия?'))this.queue('areaDelete',{areaId:a.id});}));this.areaList.append(row);}}}if(gm)this.refreshManualOptions(state.manualAreaOptions);this.rulerHelp.hidden=this.mode!=='ruler'||!!settings.calibration?.metersPerUnit;this.rulerHelpText.textContent=gm?'Масштаб не задан. Откройте «Карта и масштаб» и задайте его по известному расстоянию.':'Масштаб сцены ещё не задан ведущим.';this.rulerHelpAction.hidden=!gm;
   if(this.mode&&!this.allowed(this.mode))this.deactivate();
   for(const [mode,b] of Object.entries(this.buttons))b.disabled=!this.allowed(mode);
   this.refreshPointer();this.refreshBrush();this.refreshToken();

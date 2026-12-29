@@ -14,6 +14,7 @@ import (
 type compiledAction struct {
 	areaCall                    *actionCall
 	aimsArea                    bool
+	hasAura                     bool
 	movementLink                bool
 	linkRelease                 bool
 	impacts                     []impactCall
@@ -570,6 +571,7 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 			if block.area != nil {
 				plan.aimsArea = plan.aimsArea || block.area.aims()
 				centeredArea = centeredArea || !block.area.aims()
+				plan.hasAura = plan.hasAura || block.area.aura != nil
 			}
 		})
 		if plan.aimsArea && (plan.selector != "select(point)" || plan.movement != nil || centeredArea) {
