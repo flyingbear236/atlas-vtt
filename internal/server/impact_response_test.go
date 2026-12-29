@@ -510,7 +510,7 @@ func TestImpactMixedShare(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	rs := loadWorkingDND(t, f, func(src string) string {
-		return strings.ReplaceAll(src, `"action.heroes"]`, `"action.heroes", "action.mixed"]`) + `
+		return grantDND(t, src, "character", "iska", "mixed") + `
 [action.mixed]
 name="Стрела с кислотой"
 target="select(character)"

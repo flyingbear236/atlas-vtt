@@ -2,11 +2,15 @@ package server
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pelletier/go-toml/v2"
+
 	defs "planar/internal/definition"
+	"planar/internal/rulesource"
 )
 
 func TestImpactTickEndsFocus(t *testing.T) {
@@ -82,21 +86,36 @@ impact={action="action.impact",amount="amount",args={kind="дробящий",cri
 func TestImpactJointChoice(t *testing.T) {
 	base := newDiceCommandFixture(t)
 	rs := loadWorkingDND(t, base, func(src string) string {
-		// Replies cannot open a choice. Only direct hits use this variant.
-		for line := range strings.Lines(src) {
-			if strings.Contains(line, `effect="reply"`) {
-				src = strings.Replace(src, line, "", 1)
-			}
+		// Only the bow attack needs a choice. Leave automatic damage (including
+		// swallowed and replies) on the original transition.
+		doc, _, err := rulesource.V04Source([]byte(src))
+		if err != nil {
+			t.Fatal(err)
 		}
-		head, rest, _ := strings.Cut(src, `{id="resolve", kind="branch", cases=[
-    {id="regular", name="Урон"`)
-		_, tail, _ := strings.Cut(rest, `{id="state", kind="branch", locals={`)
-		return head + `{id="resolve",kind="choice",name="Устоять",decision={role="target",fallback="take"},options=[
+		receive, _ := r1FixtureRow(t, doc["action"]["receive"], "steps", "resolve")
+		steps := receive["steps"].([]any)
+		index := func(id string) int {
+			i := slices.IndexFunc(steps, func(v any) bool { return v.(map[string]any)["id"] == id })
+			if i < 0 {
+				t.Fatal("missing receive step", id)
+			}
+			return i
+		}
+		var replacement map[string]any
+		if err := toml.Unmarshal([]byte(`steps=[
+ {id="resolve",kind="choice",name="Устоять",decision={role="target",fallback="take"},options=[
     {id="take",name="Принять",next="state"},
     {id="spend",name="Заплатить хитом",cost={hp=1},next="avoid"},
     {id="pay",name="Устоять",cost={reaction=1},next="avoid"}]},
-  {id="avoid",kind="apply",next="done",apply={path="target.stat.hp.current",formula="value"}},
-  {id="state", kind="branch", locals={` + tail
+ {id="avoid",kind="apply",next="done",apply={path="target.stat.hp.current",formula="value"}}]`), &replacement); err != nil {
+			t.Fatal(err)
+		}
+		receive["steps"] = slices.Replace(steps, index("resolve"), index("state"), replacement["steps"].([]any)...)
+		impact, target := r1FixtureRow(t, doc["action"]["impact"], "steps", "target")
+		target["impact"].(map[string]any)["transition"] = "action.joint_receive"
+		return editDND(t, src, "action", "weapon", func(body map[string]any) {
+			dndRun(t, body, "impact")["action"] = "action.joint_impact"
+		}) + "\n[action.joint_impact]\n" + sheetFields(t, impact).TOML() + "\n[action.joint_receive]\n" + sheetFields(t, receive).TOML()
 	})
 	for _, mode := range []string{"pay", "changed", "cancel", "spend"} {
 		t.Run(mode, func(t *testing.T) {
@@ -152,7 +171,7 @@ func TestImpactSources(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	rs := loadWorkingDND(t, f, func(src string) string {
-		return strings.Replace(src, `"action.ward_step", "action.ward_weave"`, `"action.hazard","action.burst","action.ward_step", "action.ward_weave"`, 1) + `
+		return grantDND(t, src, "preset", "ward_mage", "hazard", "burst") + `
 [effect.hazard]
 name = "Обвал"
 kind = "periodic"

@@ -236,13 +236,20 @@ func (r *actionExecution) newCheck(p *actionProgress, step actionStep) (*pending
 		}
 		side := checkSide{TokenID: token.ID, Die: checkDie{Role: role, Label: label, Name: name}}
 		manual := p.ManualRolls && !rule.ownerRoll
-		if role == "target" && r.areaTarget(p.Request.Target) {
+		if role == "target" && r.callContext != nil {
 			// A shooter without sight of a recipient cannot be prompted for
 			// their shot. The recipient may still see and answer their save.
-			if parent := r.callContext.parent; parent != nil && parent.Area != nil && !token.Hidden {
-				manual = parent.ManualRolls && !rule.ownerRoll
+			parent := r.callContext.parent
+			area := r.areaTarget(p.Request.Target)
+			if parent != nil && parent.Area != nil {
+				if area && !token.Hidden {
+					manual = parent.ManualRolls && !rule.ownerRoll
+				}
+				// Visible-only calls have the same NPC policy without a visibility exception.
+				plan := r.session.Ruleset.actionPlans[parent.Request.ActionID]
+				area = plan.steps[parent.Step].call == plan.areaCall
 			}
-			if len(token.OwnerIDs) == 0 && r.session.auraNPC(token) {
+			if area && manual && r.session.auraNPC(token) {
 				manual = false
 			}
 		}

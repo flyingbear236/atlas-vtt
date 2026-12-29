@@ -373,7 +373,7 @@ func TestFollowingLinkSharedAreaEntry(t *testing.T) {
 
 func TestFollowingLinkStoppedAtReaction(t *testing.T) {
 	f := exitScene(t, "radan", "goblin", func(src string) string {
-		return strings.Replace(src, `"action.heroes", "action.wind"]`, `"action.heroes", "action.wind", "action.grasp_confirmed"]`, 1)
+		return grantDND(t, src, "character", "radan", "grasp_confirmed")
 	})
 	s, ss, scene := f.server, f.session, f.sceneA
 	holder := scene.Tokens["token-a"]

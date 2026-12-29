@@ -290,9 +290,10 @@ func TestWorkingDNDEmpyreanDecision(t *testing.T) {
 					return source
 				}
 				action = "empyrean_wrapper"
-				start := strings.Index(source, "[action.empyrean_strike]")
-				source = source[:start] + strings.Replace(source[start:], "cost={act=1}", "cost={}", 1)
-				source = strings.Replace(source, `actions = ["action.empyrean_strike"]`, `actions = ["action.empyrean_strike","action.empyrean_wrapper"]`, 1)
+				source = editDND(t, source, "action", "empyrean_strike", func(body map[string]any) {
+					body["modes"].(map[string]any)["use"].(map[string]any)["cost"] = map[string]any{}
+				})
+				source = grantDND(t, source, "preset", "empyrean", action)
 				return source + `
 [action.empyrean_wrapper]
 name = "Удар"

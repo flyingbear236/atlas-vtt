@@ -7,9 +7,12 @@ import (
 	"runtime"
 	"runtime/metrics"
 	"runtime/pprof"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pelletier/go-toml/v2"
 
 	"planar/internal/maptools"
 )
@@ -17,22 +20,18 @@ import (
 // Production now uses the pure call. The S2 control has only physical
 // weapons, skeletons and zombies. Keep the original inline vulnerability
 // calculation for that workload, with the same public explanation.
-func inlineWeaponImpact(src string) string {
-	head, weapon, _ := strings.Cut(src, "[action.weapon]\n")
-	weapon, tail, _ := strings.Cut(weapon, `id = "done"`)
-	before, _, _ := strings.Cut(weapon, `next = "impact"`)
-	_, after, _ := strings.Cut(weapon, `id = "remind"`)
-	inline := strings.NewReplacer("result.impact.damage", "local.amount", "result.impact.heal", "0", "result.impact.note", "local.protection")
-	before = strings.Replace(before, `"stat.guiding"`, `"stat.guiding", "stat.bad", "stat.good", "stat.prone"`, 1)
-	after = strings.ReplaceAll(after, `{result.impact.note}"`, `{result.impact.note} Изменение хитов {local.delta}."`)
-	after = strings.ReplaceAll(after, `  {path="actor.stat.sneak_charge.current"`, `  {path="target.stat.hp.current", formula="value + local.delta"},
+func inlineWeaponImpact(t testing.TB) func(string) string {
+	return func(src string) string {
+		return editDND(t, src, "action", "weapon", func(body map[string]any) {
+			var variant map[string]any
+			if err := toml.Unmarshal([]byte(`
+writes=[
+  {path="target.stat.hp.current", formula="value + local.delta"},
   {path="target.stat.prone.base", formula="value OR (target.stat.level > 0 AND local.amount >= target.stat.hp.current)"},
   {path="target.stat.good.base", formula="if(local.amount > 0 AND value >= 3, 0, value)"},
   {path="target.stat.bad.base", formula="if(target.stat.level == 0 OR local.amount <= 0, value, if(local.amount >= target.stat.hp.current + target.stat.hp, 3, if(target.stat.hp.current == 0, min(3, value + if(result.outcome == 'critical', 2, 1)), value)))"},
-  {path="actor.stat.sneak_charge.current"`)
-	return head + "[action.weapon]\n" + before + `next = "resolve"
-
-[[action.weapon.steps]]
+]
+[[steps]]
 id = "resolve"
 locals = {
   weak={type="boolean", formula="source.damage_kind == 'дробящий' AND target.stat.blunt_weak"},
@@ -43,7 +42,7 @@ kind = "branch"
 cases = [{id="last", name="Стойкость нежити", when="target.stat.fortitude AND target.stat.hp.current > 0 AND local.amount >= target.stat.hp.current AND result.outcome != 'critical'", next="save"}]
 otherwise = {id="regular", name="Урон", next="remind"}
 
-[[action.weapon.steps]]
+[[steps]]
 id = "save"
 kind = "roll"
 next = "resist"
@@ -52,13 +51,13 @@ formula = "1d20 + target.stat.trained_con.bonus"
 roll_info = {kind="save", face=true}
 check = {role="target", threshold="5 + local.amount", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}
 
-[[action.weapon.steps]]
+[[steps]]
 id = "resist"
 kind = "branch"
 cases = [{id="pass", name="Стойкость помогла", when="result.saved", next="stand"}]
 otherwise = {id="fail", name="Стойкость не помогла", next="remind"}
 
-[[action.weapon.steps]]
+[[steps]]
 id = "stand"
 locals = {lost={type="number", formula="target.stat.hp.current - 1"}}
 kind = "apply"
@@ -73,14 +72,34 @@ apply = [
   {path="target.stat.guiding.base", formula="false"}
 ]
 
-[[action.weapon.steps]]
-id = "remind"
-locals = {delta={type="number", formula="0 - min(max(0, target.stat.hp.current), local.amount)"}}` + inline.Replace(after) + `id = "done"` + tail
+`), &variant); err != nil {
+				t.Fatal(err)
+			}
+			if dndRun(t, body, "impact")["action"] != "action.impact" || dndStep(t, body, "damage")["next"] != "impact" {
+				t.Fatal("expected impact after weapon damage")
+			}
+			body["target_stats"] = append(body["target_stats"].([]any), "stat.bad", "stat.good", "stat.prone")
+			dndStep(t, body, "damage")["next"] = "resolve"
+			remind := dndStep(t, body, "remind")
+			remind["locals"] = map[string]any{"delta": map[string]any{"type": "number", "formula": "0 - min(max(0, target.stat.hp.current), local.amount)"}}
+			mastery := dndRow(t, remind, "cases", "mastery")
+			mastery["when"] = strings.ReplaceAll(mastery["when"].(string), "result.impact.damage", "local.amount")
+			inline := strings.NewReplacer("result.impact.damage", "local.amount", "result.impact.heal", "0", "result.impact.note", "local.protection")
+			for _, id := range []string{"apply", "sap"} {
+				step := dndStep(t, body, id)
+				step["message"] = inline.Replace(step["message"].(string)) + " Изменение хитов {local.delta}."
+				step["apply"] = slices.Concat(variant["writes"].([]any), step["apply"].([]any))
+			}
+			steps := body["steps"].([]any)
+			at := slices.IndexFunc(steps, func(step any) bool { return step.(map[string]any)["id"] == "impact" })
+			body["steps"] = slices.Replace(steps, at, at+1, variant["steps"].([]any)...)
+		})
+	}
 }
 
 func TestWeaponDamageCall(t *testing.T) {
 	f := newDiceCommandFixture(t)
-	normal, extra := loadWorkingDND(t, f, inlineWeaponImpact), loadWorkingDND(t, f)
+	normal, extra := loadWorkingDND(t, f, inlineWeaponImpact(t)), loadWorkingDND(t, f)
 	if len(weaponCases) != 16 || strings.Contains(normal.Registry.Actions["weapon"].V04.TOML(), "action.impact") || !strings.Contains(extra.Registry.Actions["weapon"].V04.TOML(), "action.impact") {
 		t.Fatal("missing weapon workload")
 	}
@@ -107,7 +126,7 @@ func BenchmarkWeaponComposition(b *testing.B) {
 			b.Run(mode+"/"+variant, func(b *testing.B) {
 				var edits []func(string) string
 				if variant == "base" {
-					edits = append(edits, inlineWeaponImpact)
+					edits = append(edits, inlineWeaponImpact(b))
 				}
 				var rs RulesetSnapshot
 				var attacks []func()
@@ -115,6 +134,9 @@ func BenchmarkWeaponComposition(b *testing.B) {
 					f := newDiceCommandFixture(b)
 					if i == 0 {
 						rs = loadWorkingDND(b, f, edits...)
+						if strings.Contains(rs.Registry.Actions["weapon"].V04.TOML(), "action.impact") != (variant == "call") {
+							b.Fatal("wrong weapon composition")
+						}
 					}
 					c = workingWeaponCase(c)
 					r1Install(b, f, rs, c.actor, c.target)
@@ -169,7 +191,12 @@ func BenchmarkTargetAdmission(b *testing.B) {
 				f := newDiceCommandFixture(b)
 				rs := loadWorkingDND(b, f, func(src string) string {
 					if !condition {
-						return strings.Replace(src, `target_when = "target.stat.hp.dying"`, "", 1)
+						return editDND(b, src, "action", "heroes.aid", func(body map[string]any) {
+							if body["target_when"] != "target.stat.hp.dying" {
+								b.Fatal("unexpected aid condition")
+							}
+							delete(body, "target_when")
+						})
 					}
 					return src
 				})

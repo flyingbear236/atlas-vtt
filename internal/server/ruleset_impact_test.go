@@ -109,7 +109,7 @@ func TestWorkingDNDImpactGroups(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	rs := loadWorkingDND(t, f, func(src string) string {
-		return strings.Replace(src, `"action.ward_step", "action.ward_weave"`, `"action.mixed", "action.ward_step", "action.ward_weave"`, 1) + `
+		return grantDND(t, src, "preset", "ward_mage", "mixed") + `
 [action.mixed]
 name = "Удар и кислота"
 target = "select(character)"
@@ -155,9 +155,7 @@ func TestWorkingDNDMarilithSeries(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	rs := loadWorkingDND(t, f, func(src string) string {
-		return strings.Replace(src, `actions = ["action.weapon_melee", "action.opportunity_blade"]
-strike = "Клинок марилит"`, `actions = ["action.weapon_melee", "action.opportunity_blade", "action.series"]
-strike = "Клинок марилит"`, 1) + `
+		return grantDND(t, src, "object", "marilith_blade", "series") + `
 [action.series]
 name = "Серия ударов"
 modes.use = {name="Начать", cost={act=1}, requirements=[{when="stat.hp.can_act", message="Исполнитель не может действовать."}]}
@@ -233,7 +231,9 @@ func TestWorkingDNDImpactPreview(t *testing.T) {
 			if !private {
 				return src
 			}
-			return strings.Replace(src, `dice_set="'2d6'", kind="'кислотный'"`, `dice_set="if(target.stat.ac > 10, '2d6', '1d6')", kind="'кислотный'"`, 1)
+			return editDND(t, src, "action", "acid_strike", func(body map[string]any) {
+				dndRun(t, body, "attack")["args"].(map[string]any)["dice_set"] = "if(target.stat.ac > 10, '2d6', '1d6')"
+			})
 		})
 		r1Install(t, f, rs, "ward_mage", "clay_golem")
 		placeConditionToken(f, "token-a", "ward_mage", "alice", 50, 60)

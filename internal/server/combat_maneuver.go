@@ -1029,7 +1029,7 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 		respondent = scene.Tokens[m.Wait.Event.Target.ID]
 	}
 	canAnswer := gm || respondent.ID != "" && responder == p.member.ID && peerCanControlToken(p, respondent)
-	if m.Cause != nil && !canAnswer && (m.Wait == nil || m.Wait.Reaction == nil) {
+	if !canAnswer && (m.Wait == nil || m.Wait.Reaction == nil) {
 		if m.Author != p.member.ID {
 			return nil
 		}
@@ -1071,7 +1071,7 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 			if out.TokenID != "" {
 				out.TargetName = t.Name
 			}
-			out.Reason = "Пройденный участок сохранён"
+			out.Reason = "Пройденный участок сохранён. Без ответа движение закончится здесь."
 			if !out.CanResume {
 				out.Reason = "Условия изменились. Продолжить путь нельзя"
 			}
@@ -1110,8 +1110,15 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 				return out
 			}
 			if _, valid := m.actionStillValid(ss, scene); valid {
-				out.Name = ss.Ruleset.Registry.Actions[m.Wait.Action].Name
-				out.Reason = "Обязательная проверка при контакте с областью. Бросок без затрат"
+				action := ss.Ruleset.Registry.Actions[m.Wait.Action]
+				out.Name = action.Name
+				out.Reason = "Контакт с областью. " + action.Description
+				if action.Description == "" {
+					out.Reason += "Бросок без затрат."
+				}
+				if m.Phase == "" {
+					out.Reason += " Без ответа манёвр прервётся, пройденный путь сохранится."
+				}
 				if gm || tokenVisibleToPeer(p, respondent) && respondent.Opacity > 0 &&
 					tokenFloorID(scene, respondent) == currentFloorForPeer(p, scene) && tokenInVision(p, scene, v, respondent) {
 					out.TargetName = respondent.Name

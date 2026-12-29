@@ -152,6 +152,9 @@ func TestMovingAreaPoint(t *testing.T) {
 			ManeuverAnswer: &maneuverAnswer{ID: scene.Maneuver.ID, Version: scene.Maneuver.Version, Step: scene.Maneuver.step(), Choice: choice}}
 	}
 	bob := dndPeer(saved, scene, "bob", target.ID)
+	if view := projectManeuver(saved, scene, bob, nil); view != nil {
+		t.Fatal("unrelated player saw the contact", view)
+	}
 	s.command(saved, bob, answer(1, ""))
 	if scene.Maneuver == nil || scene.Maneuver.Wait == nil {
 		t.Fatal("unrelated player answered the check")
@@ -163,6 +166,9 @@ func TestMovingAreaPoint(t *testing.T) {
 	s.command(saved, alice, roll)
 	if scene.Maneuver == nil || !scene.Maneuver.Choice || f.rng.next != 1 {
 		t.Fatal("check was not resolved once", saved.Receipts)
+	}
+	if view := projectManeuver(saved, scene, bob, nil); view != nil {
+		t.Fatal("unrelated player saw the remainder choice", view)
 	}
 	s.command(saved, alice, answer(2, "continue"))
 	if scene.Maneuver != nil || scene.Tokens[target.ID].X != 96 || scene.Areas[0].Aura.Contacts["radan"].Inside ||
@@ -389,7 +395,8 @@ func TestBrowserMovingArea(t *testing.T) {
  await wait(primary,'manual contact roll');
  const box=q('.rollbox');
  if(q('#characterPanel').checkVisibility()||!box.innerText.includes('Ловкость СЛ 13')||!box.innerText.includes('Обязательная проверка'))throw Error(box.innerText);
- if(box.getBoundingClientRect().right>innerWidth)throw Error('roll clips');
+ for(const label of ['без затрат','При провале','При успехе','Без ответа'])if(!box.innerText.includes(label))throw Error(box.innerText);
+ if(box.getBoundingClientRect().right>innerWidth||box.getBoundingClientRect().bottom>innerHeight||box.scrollWidth>box.clientWidth)throw Error('roll clips');
  q('.rollbox header button').click();
  if(primary())throw Error('fold left roll visible');
  q('.rollbox header button').click();
@@ -400,6 +407,11 @@ func TestBrowserMovingArea(t *testing.T) {
  const {q,wait,primary}=impactUI;
  primary().click();
  await wait(()=>q('.rollbox')?.innerText.includes('Пройденный участок сохранён'),'remainder');
+ if(!q('.rollbox').innerText.includes('Без ответа'))throw Error(q('.rollbox').innerText);
+ `)
+	capture(player, "moving-area-remainder")
+	run(player, `
+ const {q,wait}=impactUI;
  const button=[...q('.rollbox').querySelectorAll('button')].find(btn=>btn.textContent.includes('Продолжить'));
  button.click();
  await wait(()=>!q('.rollbox')?.innerText.includes('Пройденный участок сохранён'),'complete');

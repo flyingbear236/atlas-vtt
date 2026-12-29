@@ -290,13 +290,23 @@ func TestReplyReplay(t *testing.T) {
 					return src
 				}
 				// Same action, a smaller die and an equipped grant.
-				src = strings.Replace(src, "Луч наносит 1к8", "Луч наносит 1к6", 1)
-				src = strings.Replace(src, `name="Ответный луч", formula="1d8"`, `name="Ответный луч", formula="1d6"`, 1)
-				return strings.Replace(src, `"action.flame", "action.return_ray"]`, `"action.flame"]
-inventory=[{id="lens",object="object.lens",equipped=true}]
+				src = editDND(t, src, "action", "return_ray", func(body map[string]any) {
+					body["description"] = strings.Replace(body["description"].(string), "Луч наносит 1к8", "Луч наносит 1к6", 1)
+					dndStep(t, body, "damage")["formula"] = "1d6"
+				})
+				return editDND(t, src, "preset", "spectator", func(body map[string]any) {
+					actions := body["actions"].([]any)
+					i := slices.Index(actions, any("action.return_ray"))
+					if i < 0 {
+						t.Fatal("missing return_ray grant")
+					}
+					body["actions"] = slices.Delete(actions, i, i+1)
+					items, _ := body["inventory"].([]any)
+					body["inventory"] = append(items, map[string]any{"id": "lens", "object": "object.lens", "equipped": true})
+				}) + `
 [object.lens]
 name="Линза"
-actions=["action.return_ray"]`, 1)
+actions=["action.return_ray"]`
 			})
 			req := setupReplyCombat(t, f, rs, "bolt", 0, 3)
 			cmd := dndActionCommand(ss, f.sceneA, "spell", 1, req)
@@ -324,7 +334,11 @@ actions=["action.return_ray"]`, 1)
 			if scenario == "lost source" {
 				reg, _ := rollRegistry(live)
 				c := ownCharacterInventory(live.CharacterInstances["spectator"], reg)
-				c.Inventory[0].Equipped = false
+				i := slices.IndexFunc(c.Inventory, func(item InventoryItem) bool { return item.ID == "lens" })
+				if i < 0 || !c.Inventory[i].Equipped {
+					t.Fatal("missing equipped lens")
+				}
+				c.Inventory[i].Equipped = false
 				live.CharacterInstances[c.ID] = c
 			}
 			if scenario == "empty" {
@@ -379,7 +393,9 @@ func TestReplyAfterHit(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	rs := loadWorkingDND(t, f, func(src string) string {
-		return strings.Replace(src, `when="success", strategy="choose"`, `when="failure", strategy="choose"`, 1)
+		return editDND(t, src, "action", "return_ray", func(body map[string]any) {
+			body["reaction"].(map[string]any)["when"] = "failure"
+		})
 	})
 	req := setupReplyCombat(t, f, rs, "bolt", 12, 4, 0, 1, 2, 3)
 	p := checkCommand(t, f, "alice", req, nil)
@@ -401,8 +417,10 @@ func TestReplyFixedPrice(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	rs := loadWorkingDND(t, f, func(src string) string {
-		return strings.Replace(src, `default.formula = "if(stat.reactive, 0, 1)"`, `default.formula = "if(stat.reactive, 0, 2)"
-cost_multiplier.formula = "2"`, 1)
+		return editDND(t, src, "stat", "reaction", func(body map[string]any) {
+			body["default"] = map[string]any{"formula": "if(stat.reactive, 0, 2)"}
+			body["cost_multiplier"] = map[string]any{"formula": "2"}
+		})
 	})
 	req := setupReplyCombat(t, f, rs, "bolt", 0, 4)
 	bob := dndPeer(f.session, f.sceneA, "bob", "victim")

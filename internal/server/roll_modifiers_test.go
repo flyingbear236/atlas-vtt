@@ -320,8 +320,13 @@ func TestWorkingDNDCritAndEffectDice(t *testing.T) {
 	}
 
 	rs = loadWorkingDND(t, f, func(source string) string {
-		source = strings.Replace(source, ` + stat.pb + local.ability"`, ` + stat.pb + local.ability + if(stat.blessed, 1d4, 0)"`, 1)
-		source = strings.Replace(source, `1d20 + target.stat.trained_dex.bonus"`, `keep_die(1d20, 0) + target.stat.trained_dex.bonus + if(target.stat.blessed, 1d4, 0)"`, 1)
+		source = editDND(t, source, "action", "weapon", func(body map[string]any) {
+			die := dndStep(t, body, "die")
+			die["formula"] = die["formula"].(string) + " + if(stat.blessed, 1d4, 0)"
+		})
+		source = editDND(t, source, "action", "flame", func(body map[string]any) {
+			dndStep(t, body, "test")["formula"] = "keep_die(1d20, 0) + target.stat.trained_dex.bonus + if(target.stat.blessed, 1d4, 0)"
+		})
 		return source + `
 [stat.blessed]
 default=false

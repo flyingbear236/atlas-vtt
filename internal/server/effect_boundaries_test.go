@@ -223,7 +223,8 @@ grant = {effect="effect.mark", expires={at="turn_end", of="source", skip_current
 func TestStage81AddressedBurning(t *testing.T) {
 	f := newDiceCommandFixture(t)
 	rs := loadWorkingDND(t, f, func(src string) string {
-		return strings.Replace(src, `[preset.shadow_dragon]`, `[effect.burning_test]
+		return src + `
+[effect.burning_test]
 name="Горение"
 kind="periodic"
 application=["action"]
@@ -236,7 +237,6 @@ name="Поджечь"
 target="select(character)"
 grant={effect="effect.burning_test",duration=15,clock={at="turn_end",of="source"}}
 
-[preset.shadow_dragon]`, 1) + `
 [character.pyre]
 name="Источник огня"
 actions=["action.burn_test"]

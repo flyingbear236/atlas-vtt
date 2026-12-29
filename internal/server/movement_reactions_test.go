@@ -444,7 +444,9 @@ func TestMovementExitParry(t *testing.T) {
 		t.Run(map[bool]string{true: "timeout", false: "accept"}[timeout], func(t *testing.T) {
 
 			f := exitScene(t, "marilith", "radan", func(src string) string {
-				return strings.Replace(src, `radius=1.524, targets="opposite"`, `radius=1.524, targets="all"`, 1)
+				return editDND(t, src, "action", "opportunity_blade", func(body map[string]any) {
+					body["reaction"].(map[string]any)["targets"] = "all"
+				})
 			})
 			ss, sc := f.session, f.sceneA
 			g := sc.Tokens["victim"]

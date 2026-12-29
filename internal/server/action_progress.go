@@ -666,6 +666,16 @@ func projectActionProgress(session *Session, a actionAudience, current *actionPr
 		view.History = current.Compound.History
 		if active.Call != nil && step.call != nil {
 			view.Call = projectActionCall(a, current, active, step.call, view.CanContinue)
+			if step.call.area != nil && step.call.target == "choose" {
+				if view.ModeName == view.Name {
+					view.ModeName = ""
+				}
+				if view.StepName == view.Name {
+					view.StepName = "Выбор цели"
+				}
+				actor := session.CharacterInstances[current.Request.CharacterID].Name
+				view.Reason = strings.TrimSpace(view.Reason + " " + actor + " · Выбор из исходной области без затрат. Без ответа действие прервётся, прежние результаты сохранятся.")
+			}
 		} else if current.Call != nil && (current.Area == nil || peerCanReadTrace(a.peer)) {
 			view.Call = &actionCallView{Done: current.Call.Done, Count: current.Call.Count}
 		}

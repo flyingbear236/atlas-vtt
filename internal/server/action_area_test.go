@@ -872,13 +872,18 @@ func TestAreaGroupListeners(t *testing.T) {
 	bandit := placeConditionToken(f, "npc", "bandit", "gm", 60, 60)
 	bandit.OwnerIDs = nil
 	sc.Tokens[bandit.ID] = bandit
+	// A GM or a revoked player in the owner list does not make an NPC a player.
+	secondBandit := cloneCharacterInstance(ss.CharacterInstances["bandit"])
+	secondBandit.ID = "bandit2"
+	ss.CharacterInstances[secondBandit.ID] = secondBandit
+	placeConditionToken(f, "npc2", secondBandit.ID, "gm", 65, 60)
 	setupConditionMap(f)
 	ss.CombatSettings.ActionRollMode = "manual"
-	f.rng.values = []int{19, 19}
+	f.rng.values = []int{19, 19, 19}
 	req := &ActionExecutionRequest{ActionID: "siren.sing", CharacterID: "harpy", ActorTokenID: "token-a", ModeID: "use"}
 	p := checkCommand(t, f, "gm", req, nil)
-	if f.rng.next != 1 || p.areaToken() != "victim" {
-		t.Fatal("unowned NPC stalled the group", f.rng.next, p.Area)
+	if f.rng.next != 2 || p.areaToken() != "victim" {
+		t.Fatal("NPC stalled the group", f.rng.next, p.Area)
 	}
 	reply := checkReply(t, checkViewFor(f, p, "alice"), "target", "")
 	if _, err := r1Prepare(f, "bob", nil, reply); err == nil {
@@ -909,11 +914,11 @@ func TestAreaGroupListeners(t *testing.T) {
 	ss = loaded.sessions[ss.ID]
 	f.server, f.session, f.sceneA = loaded, ss, ss.Scenes[sc.ID]
 	done := checkCommand(t, f, "alice", nil, reply)
-	if done.Status != "completed" || f.rng.next != 2 || len(ss.CharacterInstances["radan"].TimedEffects) != 0 || ss.PendingActions[independent.ID] == nil {
+	if done.Status != "completed" || f.rng.next != 3 || len(ss.CharacterInstances["radan"].TimedEffects) != 0 || ss.PendingActions[independent.ID] == nil {
 		t.Fatal(done.Status, f.rng.next)
 	}
 	retry := &ActionExecutionRequest{CharacterID: "harpy", ActorTokenID: "token-a", ActionID: "siren.listener", ModeID: "use", Target: &ActionInstanceRef{CharacterID: "radan"}, TargetTokenID: "late"}
-	if _, err := r1Prepare(f, "gm", retry, nil); err == nil || f.rng.next != 2 {
+	if _, err := r1Prepare(f, "gm", retry, nil); err == nil || f.rng.next != 3 {
 		t.Fatal("late listener admitted", err)
 	}
 }
@@ -926,7 +931,10 @@ func TestAreaGroupBrowserChoice(t *testing.T) {
 	f := newDiceCommandFixture(t)
 	f.server.mu.Lock()
 	rs := loadWorkingDND(t, f, func(src string) string {
-		return strings.Replace(src, `target="area", area={shape="circle", radius={formula="10"`, `target="choose", count="1", area={shape="circle", radius={formula="10"`, 1)
+		return editDND(t, src, "action", "ward_circle", func(body map[string]any) {
+			step := dndStep(t, body, "circle")
+			step["target"], step["count"] = "choose", "1"
+		})
 	})
 	r1Install(t, f, rs, "ward_mage", "radan")
 	for _, token := range []Token{placeConditionToken(f, "token-a", "ward_mage", "gm", 350, 200), placeConditionToken(f, "victim", "radan", "alice", 520, 200), placeConditionToken(f, "second", "iska", "alice", 585, 200)} {
@@ -950,8 +958,17 @@ func TestAreaGroupBrowserChoice(t *testing.T) {
  window.dispatchEvent(new Event('pagehide'));
  await pick(520,200);
  await wait(()=>q('.character-action-target-prompt').hidden,'chosen');
+ await click('#characterClose');
  const selectButton=()=>[...document.querySelectorAll('.action-progress-controls button')].find(b=>b.offsetWidth&&!b.disabled&&b.innerText.includes('выбрать цель'));
- (await wait(selectButton,'choose participant')).click();
+ const card=(await wait(selectButton,'choose participant')).closest('.action-progress-card');
+ if(q('#characterPanel').checkVisibility()||card.innerText.split('Кислотный круг').length!==2)throw Error(card.innerText);
+ for(const label of ['Маг рубежа','без затрат','Без ответа'])if(!card.innerText.includes(label))throw Error(card.innerText);
+ window.selectAreaButton=selectButton;
+ `)
+	capture(gm, "circle-request")
+	run(gm, `
+ const {q,pick,wait}=window.impactUI;
+ window.selectAreaButton().click();
  await wait(()=>q('.character-action-target-prompt')?.innerText.includes('исходной области'),'target inside');
  await pick(350,200);
  await wait(()=>q('.character-action-target-prompt')?.innerText.includes('вне исходного списка'),'outside');

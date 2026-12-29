@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -135,13 +134,14 @@ func TestBrowserWorkingDNDWeapon(t *testing.T) {
 	other := post(t, f.host.URL+"/api/join", map[string]string{"session": gm["session"], "invite": gm["invite"], "name": "Target"})
 	files := workingDNDEntries(t)
 	name := filepath.Base(workingDNDPath)
-	source := strings.Replace(string(files[name]), "stat.sneak.base = true", "stat.sneak.base = true\nstat.hide_dc.base = 15", 1)
-	const bow = `{id="bow_one", object="object.bow", equipped=true}`
-	withBackup := strings.Replace(source, bow, bow+`, {id="bow_backup", object="object.bow", equipped=true}`, 1)
-	if withBackup == source {
-		t.Fatal("could not equip the second bow")
-	}
-	files[name] = []byte(withBackup)
+	files[name] = []byte(editDND(t, string(files[name]), "character", "iska", func(body map[string]any) {
+		body["stat"].(map[string]any)["hide_dc"] = map[string]any{"base": int64(15)}
+		bow := dndRow(t, body, "inventory", "bow_one")
+		if bow["object"] != "object.bow" || bow["equipped"] != true {
+			t.Fatal("expected equipped bow", bow)
+		}
+		body["inventory"] = append(body["inventory"].([]any), map[string]any{"id": "bow_backup", "object": bow["object"], "equipped": true})
+	}))
 	importSpecZIP(t, f.host.URL, gm, plainZIP(t, files))
 	ws := dialRaw(t, f.host.URL, gm)
 	defer ws.Close()

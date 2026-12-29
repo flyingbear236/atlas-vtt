@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	defs "planar/internal/definition"
 	"planar/internal/dice"
 	"planar/internal/maptools"
+	"planar/internal/rulesource"
 )
 
 const dndBeforeR1 = "testdata/dnd2024/before-r1.toml"
@@ -278,21 +280,21 @@ func TestWorkingDNDWeaponExtraCall(t *testing.T) {
 	f := newDiceCommandFixture(t)
 	base := loadWorkingDND(t, f)
 	extra := loadWorkingDND(t, f, func(src string) string {
-		head, weapon, ok := strings.Cut(src, "[action.weapon]\n")
-		if !ok || !strings.Contains(weapon, `next = "impact"`) {
-			t.Fatal("missing weapon impact step")
-		}
-		weapon = strings.Replace(weapon, `amount="result.damage"`, `amount="result.measured.n"`, 1)
-		return head + "[action.weapon]\n" + strings.Replace(weapon, `next = "impact"`, `next = "measured"
-[[action.weapon.steps]]
-id = "measured"
-kind = "call"
-name = "Урон"
-source = "none"
-target = "none"
-commit = "one"
-candidates = [{id="run", action="action.measure", args={n="result.damage"}}]
-next = "impact"`, 1) + `
+		return editDND(t, src, "action", "weapon", func(body map[string]any) {
+			damage := dndStep(t, body, "damage")
+			args := dndRun(t, body, "impact")["args"].(map[string]any)
+			if damage["next"] != "impact" || args["amount"] != "result.damage" {
+				t.Fatal("missing weapon damage input")
+			}
+			damage["next"] = "measured"
+			args["amount"] = "result.measured.n"
+			steps := body["steps"].([]any)
+			at := slices.IndexFunc(steps, func(step any) bool { return step.(map[string]any)["id"] == "impact" })
+			body["steps"] = slices.Insert(steps, at, any(map[string]any{
+				"id": "measured", "kind": "call", "name": "Урон", "source": "none", "target": "none", "commit": "one", "next": "impact",
+				"candidates": []any{map[string]any{"id": "run", "action": "action.measure", "args": map[string]any{"n": "result.damage"}}},
+			}))
+		}) + `
 [action.measure]
 call_only = true
 params = {n="number"}
@@ -353,12 +355,10 @@ func TestWorkingDNDSkipsLocalDamageBranch(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	rs := loadWorkingDND(t, f, func(source string) string {
-		const condition = "source.ambush AND stat.ambush AND local.edge > 0"
-		changed := strings.Replace(source, condition, "1 / stat.edge > 0", 1)
-		if changed == source {
-			t.Fatal("damage local was not replaced")
-		}
-		return changed
+		return editDND(t, source, "action", "weapon", func(body map[string]any) {
+			damage := dndStep(t, body, "damage")
+			damage["locals"].(map[string]any)["ambush"].(map[string]any)["formula"] = "1 / stat.edge > 0"
+		})
 	})
 	miss := observeWeapon(t, f, rs, workingWeaponCase(weaponCases[2]), false)
 	if miss.Dice != 1 || len(miss.Pauses) != 0 || !strings.Contains(strings.Join(miss.Messages, " "), "Промах, на кости 1") {
@@ -528,7 +528,7 @@ func TestWorkingDNDWeaponNPCStates(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	rs := loadWorkingDND(t, f)
-	restricted := loadWorkingDND(t, f, npcOnlyWeapon)
+	restricted := loadWorkingDND(t, f, npcOnlyWeapon(t))
 	attack := weaponCases[5]
 	for _, tc := range []struct {
 		target  string
@@ -595,9 +595,16 @@ func TestWorkingDNDWeaponNPCStates(t *testing.T) {
 }
 
 // Keep exercising the opt-in NPC restriction independently of D&D's weapon policy.
-func npcOnlyWeapon(src string) string {
-	before, weapon, _ := strings.Cut(src, "[action.weapon]")
-	return before + "[action.weapon]" + strings.Replace(weapon, "target_stats =", "npc_target_stats =", 1)
+func npcOnlyWeapon(t testing.TB) func(string) string {
+	return func(src string) string {
+		return editDND(t, src, "action", "weapon", func(body map[string]any) {
+			if body["target_stats"] == nil || body["npc_target_stats"] != nil {
+				t.Fatal("unexpected weapon write policy")
+			}
+			body["npc_target_stats"] = body["target_stats"]
+			delete(body, "target_stats")
+		})
+	}
 }
 
 func TestWorkingDNDPauseGuards(t *testing.T) {
@@ -605,7 +612,7 @@ func TestWorkingDNDPauseGuards(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	rs := loadWorkingDND(t, f)
-	restricted := loadWorkingDND(t, f, npcOnlyWeapon)
+	restricted := loadWorkingDND(t, f, npcOnlyWeapon(t))
 	for _, test := range []string{"empty", "wrong", "cancel", "unequip", "replace", "move", "foreign", "gone", "owner"} {
 		c := weaponCases[0]
 		rules := rs
@@ -707,7 +714,7 @@ func testWeaponOwnershipChange(t *testing.T, restricted bool) {
 	attack := weaponCases[1]
 	var edits []func(string) string
 	if restricted {
-		edits = append(edits, npcOnlyWeapon)
+		edits = append(edits, npcOnlyWeapon(t))
 	}
 	r1Install(t, f, loadWorkingDND(t, f, edits...), attack.actor, attack.target)
 	foe := sc.Tokens["victim"]
@@ -852,7 +859,44 @@ func r1Import(t *testing.T, text string) RulesetSnapshot {
 	return rs
 }
 
-// Decode a private copy so editing a nested table cannot change the baseline.
+// Decode a private copy. The working ruleset may use dotted keys, inline
+// arrays or array tables. Keep unrelated fields and grants intact.
+func editDND(t testing.TB, src, kind, id string, change func(map[string]any)) string {
+	t.Helper()
+	doc, _, err := rulesource.V04Source([]byte(src))
+	if err != nil || doc[kind][id] == nil {
+		t.Fatalf("missing %s.%s: %v", kind, id, err)
+	}
+	var body map[string]any
+	if err := toml.Unmarshal([]byte(doc[kind][id].TOML()), &body); err != nil {
+		t.Fatal(err)
+	}
+	change(body)
+	fields, err := defs.NewRulesetFields(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := rewriteMechanicSource(workingDNDPath, src, kind, id, fields)
+	if err != nil || changed == src {
+		t.Fatalf("failed to edit %s.%s: %v", kind, id, err)
+	}
+	return changed
+}
+
+func grantDND(t testing.TB, src, kind, id string, actions ...string) string {
+	t.Helper()
+	return editDND(t, src, kind, id, func(body map[string]any) {
+		list, _ := body["actions"].([]any)
+		for _, action := range actions {
+			if slices.Contains(list, any("action."+action)) {
+				t.Fatalf("%s.%s already has action.%s", kind, id, action)
+			}
+			list = append(list, "action."+action)
+		}
+		body["actions"] = list
+	})
+}
+
 func r1FixtureRow(t *testing.T, fields *defs.RulesetFields, list, id string) (map[string]any, map[string]any) {
 	t.Helper()
 	if fields == nil {
@@ -862,15 +906,36 @@ func r1FixtureRow(t *testing.T, fields *defs.RulesetFields, list, id string) (ma
 	if err := toml.Unmarshal([]byte(fields.TOML()), &body); err != nil {
 		t.Fatal(err)
 	}
+	return body, dndRow(t, body, list, id)
+}
+
+func dndRow(t testing.TB, body map[string]any, list, id string) map[string]any {
+	t.Helper()
 	rows, _ := body[list].([]any)
+	var found map[string]any
 	for _, raw := range rows {
 		row, _ := raw.(map[string]any)
 		if row["id"] == id {
-			return body, row
+			if found != nil {
+				t.Fatalf("duplicate %s entry %q", list, id)
+			}
+			found = row
 		}
 	}
-	t.Fatalf("missing %s entry %q", list, id)
-	return nil, nil
+	if found == nil {
+		t.Fatalf("missing %s entry %q", list, id)
+	}
+	return found
+}
+
+func dndStep(t testing.TB, body map[string]any, id string) map[string]any {
+	t.Helper()
+	return dndRow(t, body, "steps", id)
+}
+
+func dndRun(t testing.TB, body map[string]any, id string) map[string]any {
+	t.Helper()
+	return dndRow(t, dndStep(t, body, id), "candidates", "run")
 }
 
 func TestWorkingDNDExtension(t *testing.T) {
@@ -906,11 +971,25 @@ func TestWorkingDNDExtension(t *testing.T) {
 	delete(lookalike, "action_ui")
 	equipped += "\n[object.lookalike]\n" + asRapier.Replace(sheetFields(t, lookalike).TOML())
 	rs := loadWorkingDND(t, f, func(string) string { return equipped })
-	inherited := rs.actionPlans["weapon_melee"].steps[1].call.candidates[0].inheritedObjects
+	meleeRun := func(set RulesetSnapshot) actionCallCandidate {
+		t.Helper()
+		for _, step := range set.actionPlans["weapon_melee"].steps {
+			if step.id == "attack" && step.call != nil {
+				for _, c := range step.call.candidates {
+					if c.id == "run" && c.actionID == "weapon" {
+						return c
+					}
+				}
+			}
+		}
+		t.Fatal("missing weapon_melee attack")
+		return actionCallCandidate{}
+	}
+	inherited := meleeRun(rs).inheritedObjects
 	if inherited["lookalike"] || !inherited["rapier"] {
 		t.Fatal("incorrect melee sources", inherited)
 	}
-	wantInherited := len(originalSet.actionPlans["weapon_melee"].steps[1].call.candidates[0].inheritedObjects) + 4
+	wantInherited := len(meleeRun(originalSet).inheritedObjects) + 4
 	if got := len(inherited); got != wantInherited {
 		t.Fatalf("inherited types = %d, want %d", got, wantInherited)
 	}
@@ -938,9 +1017,13 @@ func TestWorkingDNDExtension(t *testing.T) {
 		}
 	}
 	narrow := loadWorkingDND(t, f, func(string) string {
-		return strings.Replace(equipped, "inherit_source=true", `objects=["object.longsword"]`, 1)
+		return editDND(t, equipped, "action", "weapon_melee", func(body map[string]any) {
+			c := dndRun(t, body, "attack")
+			delete(c, "inherit_source")
+			c["objects"] = []any{"object.longsword"}
+		})
 	})
-	if objects := narrow.actionPlans["weapon_melee"].steps[1].call.candidates[0].objects; len(objects) != 1 || objects[0] != "longsword" {
+	if objects := meleeRun(narrow).objects; len(objects) != 1 || objects[0] != "longsword" {
 		t.Fatal("expected a longsword-only weapon_melee allowlist", objects)
 	}
 	r1Install(t, f, narrow, "iska", "skeleton")
@@ -950,7 +1033,10 @@ func TestWorkingDNDExtension(t *testing.T) {
 	// Change the shared accuracy term exactly once. Every public entry must
 	// use it, including previously missing attacks and both dagger ranges.
 	changed := loadWorkingDND(t, f, func(source string) string {
-		return strings.Replace(source, " + stat.pb + local.ability", " + 100 + stat.pb + local.ability", 1)
+		return editDND(t, source, "action", "weapon", func(body map[string]any) {
+			die := dndStep(t, body, "die")
+			die["formula"] = die["formula"].(string) + " + 100"
+		})
 	})
 	for _, c := range weaponCases[:13] {
 		c.dice = []int{14, 14, 1, 1, 1, 1}
@@ -1044,59 +1130,140 @@ func TestWorkingDNDInvalidCalls(t *testing.T) {
 		t.Errorf("expected a duplicate distance local in damage, got %v", err)
 	}
 
-	for _, test := range []struct{ from, to, want string }{
-		{`ability = "str"`, `wrong_ability = "str"`, "source.ability"},
-		{`ability={type="number", formula="if(source.ability == 'str', stat.str.modifier, if(source.ability == 'dex', stat.dex.modifier, max(stat.str.modifier, stat.dex.modifier)))"}`, `ability={type="number", formula="local.ability"}`, "cyclic dependency"},
-		{`formula="if(param.far, ' · далеко', '')"`, `formula="if(param.far, ' · далеко', 4)"`, "locals.distance"},
-		{`formula="if(param.far, ' · далеко', '')"`, `formula="if(param.far, ' · далеко', dice('1d6'))"`, "locals.distance"},
-		{`formula="if(param.far, ' · далеко', '')"`, `formula="result.die"`, "not defined on every path"},
-		{`formula="if(param.far, ' · далеко', '')"`, `formula="local.note"`, "not defined on every path"},
-		{`formula="if(param.far, ' · далеко', '')"`, `formula="value"`, "unknown or unavailable"},
-		{`next = "position"`, "locals = {exposed={type=\"number\",formula=\"target.stat.ac\"}}\nnext = \"position\"", "unavailable target"},
-		{`[[action.weapon.steps]]` + "\n" + `id = "done"` + "\n" + `kind = "finish"`, `[[action.weapon.steps]]` + "\n" + `id = "done"` + "\n" + `kind = "finish"` + "\n" + `locals = {missed={type="boolean",formula="local.sneak"}}`, "not defined on every path"},
-		{`params = {eligible="boolean", choose="boolean"}`, `params = {eligible="boolean",a="text",b="text",c="text",d="text",e="text",f="text",g="text",h="text"}`, "must declare"},
-		{`label="source.strike"`, `label="'` + strings.Repeat("x", 257) + `'"`, "too large"},
-		{`{id="target", kind="target", next="offer"}`, `{id="target", kind="target", next="roll"}, {id="roll",kind="roll",name="A",formula="1d20",check={role="target", threshold="8", success="yes", reroll={role="target", when="loss", mode="replace",resource="heroic",amount=1}},next="offer"}`, "paid decisions"},
-		{`{id="target", kind="target", next="offer"}`, `{id="target", kind="target", next="nested"}, {id="nested",kind="call",name="A",commit="each",source="same",target="same",candidates=[{id="run",action="action.weapon_shoot"}],next="offer"}`, "forbids"},
-		{`name="Недоступно", next="skip"}},`, `name="Недоступно", next="write"}}, {id="write",kind="apply",message="test",next="skip"},`, "forbids"},
-		{`args={eligible="local.eligible", choose="local.choose_sneak"}`, `args={choose="local.choose_sneak"}`, "args.eligible"},
-		{`args={eligible=`, `args={unused=true,eligible=`, "args.unused"},
-		{`args={eligible=`, `args={eligible=true,eligible=`, "eligible"},
-		{`eligible="local.eligible"`, `eligible=1`, "expected boolean"},
-		{`eligible="local.eligible"`, `eligible="1d6 > 0"`, "random"},
-		{`eligible="local.eligible"`, `eligible="source.sneak"`, "unavailable"},
-		{`output={add=false}`, `output={add=1}`, "expected boolean"},
-		{`output={add=false}`, `output={add="result.option == 'add'"}`, "every path"},
-		{`output={add=false}`, `output={add="param.far"}`, "param.far"},
-		{`, output={add=false}`, ``, "output.add"},
-		{`result.extra.add`, `result.extra.private`, "extra.private"},
-		{`result.extra.add`, `result.option`, "every path"},
-		{`commit = "one"`, "commit = \"one\"\ncount = \"1\"", "single fixed"},
-		{`commit = "one"`, "commit = \"one\"\noptional = true", "single fixed"},
-		{`commit = "one"`, `commit = "each"`, "require commit one"},
-		{`returns = {add="boolean"}`, "cost={ammo=1}\nreturns = {add=\"boolean\"}", "remove costs"},
-		{`inherit_source=true`, `objects=["object.longsword","object.bow"]`, "source.strike"},
-		{`inherit_source=true`, `objects=["object.longsword","object.bad"]`, "unknown object"},
-		{`, inherit_source=true`, ``, "allowlist"},
-		{`action="action.weapon"`, `action="action.weapon_melee"`, "args"},
-		{`commit="each", candidates=`, `count="8", commit="each", candidates=`, "results"},
-		{`commit="each", candidates=`, `count="9", commit="each", candidates=`, "count"},
+	// Compile each invalid edit against the real v3 definitions. The only raw
+	// syntax mutation below deliberately creates a duplicate TOML key.
+	check := func(changed, want string) {
+		t.Helper()
+		if _, err := rs.compileFiles(map[string]string{name: changed}, true); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("expected %s, got %v", want, err)
+		}
+	}
+	invalid := func(id, want string, edit func(map[string]any)) {
+		t.Helper()
+		check(editDND(t, src, "action", id, edit), want)
+	}
+	check(editDND(t, src, "object", "longsword", func(body map[string]any) {
+		body["wrong_ability"] = body["ability"]
+		delete(body, "ability")
+	}), "source.ability")
+	for _, tc := range []struct{ local, formula, want string }{
+		{"ability", "local.ability", "cyclic dependency"},
+		{"distance", "if(param.far, ' · далеко', 4)", "locals.distance"},
+		{"distance", "if(param.far, ' · далеко', dice('1d6'))", "locals.distance"},
+		{"distance", "result.die", "not defined on every path"},
+		{"distance", "local.note", "not defined on every path"},
+		{"distance", "value", "unknown or unavailable"},
 	} {
-		start := 0
-		if test.from == `{id="target", kind="target", next="offer"}` {
-			start = strings.Index(src, "[action.sneak_decision]")
+		invalid("weapon", tc.want, func(body map[string]any) {
+			dndStep(t, body, "position")["locals"].(map[string]any)[tc.local].(map[string]any)["formula"] = tc.formula
+		})
+	}
+	invalid("weapon", "unavailable target", func(body map[string]any) {
+		dndStep(t, body, "target")["locals"] = map[string]any{"exposed": map[string]any{"type": "number", "formula": "target.stat.ac"}}
+	})
+	invalid("weapon", "not defined on every path", func(body map[string]any) {
+		dndStep(t, body, "done")["locals"] = map[string]any{"missed": map[string]any{"type": "boolean", "formula": "local.sneak"}}
+	})
+	invalid("sneak_decision", "must declare", func(body map[string]any) {
+		params := body["params"].(map[string]any)
+		for _, key := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+			params[key] = "text"
 		}
-		if test.from == `commit="each", candidates=` {
-			// Exercise the full natural-strike budget even when smaller
-			// calls such as starting a song precede the bite.
-			start = strings.Index(src, "[action.bite]")
+	})
+	invalid("weapon_melee", "too large", func(body map[string]any) {
+		dndRun(t, body, "attack")["args"].(map[string]any)["label"] = "'" + strings.Repeat("x", 257) + "'"
+	})
+	for _, tc := range []struct{ after, step, want string }{
+		{"target", `id="roll",kind="roll",name="A",formula="1d20",check={role="target",threshold="8",success="yes",reroll={role="target",when="loss",mode="replace",resource="heroic",amount=1}}`, "paid decisions"},
+		{"target", `id="nested",kind="call",name="A",commit="each",source="same",target="same",candidates=[{id="run",action="action.weapon_shoot"}]`, "forbids"},
+		{"offer", `id="write",kind="apply",message="test"`, "forbids"},
+	} {
+		invalid("sneak_decision", tc.want, func(body map[string]any) {
+			var edit map[string]any
+			if err := toml.Unmarshal([]byte("step={"+tc.step+"}"), &edit); err != nil {
+				t.Fatal(err)
+			}
+			step := edit["step"].(map[string]any)
+			prev := dndStep(t, body, tc.after)
+			if tc.after == "offer" {
+				prev = prev["otherwise"].(map[string]any)
+			}
+			step["next"], prev["next"] = prev["next"], step["id"]
+			steps := body["steps"].([]any)
+			i := slices.IndexFunc(steps, func(s any) bool { return s.(map[string]any)["id"] == tc.after })
+			body["steps"] = slices.Insert(steps, i+1, any(step))
+		})
+	}
+	for _, tc := range []struct {
+		key   string
+		value any
+		want  string
+	}{
+		{"eligible", nil, "args.eligible"}, {"unused", true, "args.unused"}, {"eligible", 1, "expected boolean"},
+		{"eligible", "1d6 > 0", "random"}, {"eligible", "source.sneak", "unavailable"},
+	} {
+		invalid("weapon", tc.want, func(body map[string]any) {
+			args := dndRun(t, body, "extra")["args"].(map[string]any)
+			if tc.value == nil {
+				delete(args, tc.key)
+			} else {
+				args[tc.key] = tc.value
+			}
+		})
+	}
+	const marker = "duplicate_eligible_key"
+	keys := editDND(t, src, "action", "weapon", func(body map[string]any) {
+		args := dndRun(t, body, "extra")["args"].(map[string]any)
+		if args["eligible"] == nil {
+			t.Fatal("missing eligible")
 		}
-		changed := src[:start] + strings.Replace(src[start:], test.from, test.to, 1)
-		if changed == src {
-			t.Fatal("test did not edit", test.from)
-		}
-		if _, err := rs.compileFiles(map[string]string{name: changed}, true); err == nil || !strings.Contains(err.Error(), test.want) {
-			t.Errorf("edit %s expected %s, got %v", test.to, test.want, err)
-		}
+		args[marker] = true
+	})
+	if strings.Count(keys, marker) != 1 {
+		t.Fatal("ambiguous duplicate argument")
+	}
+	check(strings.Replace(keys, marker, "eligible", 1), "eligible")
+	for _, tc := range []struct {
+		value any
+		want  string
+	}{{1, "expected boolean"}, {"result.option == 'add'", "every path"}, {"param.far", "param.far"}, {nil, "output.add"}} {
+		invalid("sneak_decision", tc.want, func(body map[string]any) {
+			skip := dndStep(t, body, "skip")
+			if tc.value == nil {
+				delete(skip, "output")
+			} else {
+				skip["output"] = map[string]any{"add": tc.value}
+			}
+		})
+	}
+	for _, tc := range []struct{ formula, want string }{{"result.extra.private", "extra.private"}, {"result.option", "every path"}} {
+		invalid("weapon", tc.want, func(body map[string]any) {
+			note := dndStep(t, body, "damage")["locals"].(map[string]any)["note"].(map[string]any)
+			note["formula"] = "if(" + tc.formula + ", 'a', '')"
+		})
+	}
+	for _, tc := range []struct {
+		key   string
+		value any
+		want  string
+	}{{"count", "1", "single fixed"}, {"optional", true, "single fixed"}, {"commit", "each", "require commit one"}} {
+		invalid("weapon", tc.want, func(body map[string]any) { dndStep(t, body, "extra")[tc.key] = tc.value })
+	}
+	invalid("sneak_decision", "remove costs", func(body map[string]any) { body["cost"] = map[string]any{"ammo": 1} })
+	for _, tc := range []struct {
+		objects []any
+		want    string
+	}{{[]any{"object.longsword", "object.bow"}, "source.strike"}, {[]any{"object.longsword", "object.bad"}, "unknown object"}, {nil, "allowlist"}} {
+		invalid("weapon_melee", tc.want, func(body map[string]any) {
+			candidate := dndRun(t, body, "attack")
+			delete(candidate, "inherit_source")
+			if tc.objects != nil {
+				candidate["objects"] = tc.objects
+			}
+		})
+	}
+	invalid("weapon_melee", "args", func(body map[string]any) { dndRun(t, body, "attack")["action"] = "action.weapon_melee" })
+	for _, tc := range []struct{ count, want string }{{"8", "results"}, {"9", "count"}} {
+		invalid("bite", tc.want, func(body map[string]any) { dndStep(t, body, "attack")["count"] = tc.count })
 	}
 }
