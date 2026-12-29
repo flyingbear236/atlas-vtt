@@ -708,7 +708,7 @@ func (s *RulesetSnapshot) actionBudget(plan compiledAction, children map[string]
 	for _, c := range plan.impacts {
 		if c.rule.after != "" || c.rule.transition != "" {
 			n := 1
-			if c.rule.link != "" {
+			if c.rule.shares() {
 				n = 2
 			}
 			var total callBudget
@@ -827,7 +827,7 @@ func (s *RulesetSnapshot) actionBudget(plan compiledAction, children map[string]
 				if rule := calc.impactRule(); rule != nil && rule.transition != "" {
 					n := len(calc.steps[1].locals)
 					temp := n + len(calc.params)
-					if rule.link != "" {
+					if rule.shares() {
 						temp += n
 					}
 					b.results -= min(temp, follow.results)

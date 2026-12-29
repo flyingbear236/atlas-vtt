@@ -333,6 +333,17 @@ function initOutbox(){
       if(Number.isSafeInteger(receipt.actionGeneration))actionGeneration=receipt.actionGeneration;
       if(cmd.type==='actionExecute'&&!error){const result=receipt.action;if(result&&!result.workflowId&&!result.roll&&!result.messages?.length&&!receipt.details?.changes?.length&&!receipt.objectReaction)toast('Действие выполнено');}
       if(cmd.type==='characterItemEquip')renderCharacterPanel();
+      if(cmd.type==='characterItemMove'&&!error){
+       const message={give:'Предмет передан. Получатель может его надеть.',drop:'Предмет на земле у токена.',take:'Предмет в инвентаре. Наденьте его для использования.'}[cmd.itemMove];
+       // A receipt can arrive between invalidation and replacement of the
+       // watched sheet. Keep the notice with the inventory that initiated it.
+       inventoryMoveNotice={characterId:cmd.characterId,message,until:Date.now()+5000};
+       if(characterBrowseID===cmd.characterId&&characterActiveTab==='inventory'&&!characterSearching()){
+        if(cmd.itemMove==='take')characterInventoryFilter='all';
+        closeInventoryDrawer();
+        renderCharacterPanel();
+       }else toast(message);
+      }
       if(!position)inventoryCreator.handleCompleted(cmd,error);
       definitionsEditor.handleCompleted(cmd,error);
  settingsCenter?.receipt(cmd,error);
@@ -2840,6 +2851,7 @@ function renderCharacterResources(snapshot,visibleKeys=null){
 // be added when the object snapshot exposes public media and descriptions.
 let characterBrowseID='',characterBrowseAction='',characterBrowseItem='',characterBrowseOpen=false;
 let characterInventoryFilter='all',characterEffectFilter='active';
+let inventoryMoveNotice;
 let characterSearchQuery='',characterSearchResults=null;
 const characterSearching=()=>!sheetEdit&&!!normalizeSheetSearch(characterSearchQuery);
 function characterInspectorFrame(title,subtitle){
@@ -2966,9 +2978,61 @@ function renderSheetArtwork(slot,snapshot,kind,id,entry,editItem){
 function renderItemResourceSummary(snapshot,itemId){
  const resources=itemResourceEntries(snapshot,itemId);
  const stack=itemStacks(snapshot).byItem.get(itemId);
- if(stack)resources.unshift({name:'Количество',value:stack.items.length});
+ if(stack){
+  const equipped=stack.items.filter(entry=>entry.equipped).length;
+  resources.unshift({name:'Количество',value:equipped&&equipped<stack.items.length?`${stack.items.length} · надето ${equipped}`:stack.items.length});
+ }
  const group=document.createElement('span');group.className='character-item-resource-summary';group.hidden=!resources.length;
  for(const resource of resources){const entry=document.createElement('span');entry.className='character-item-resource-entry';const name=document.createElement('span');name.textContent=resource.name+': ';const value=document.createElement('strong');value.textContent=resource.value;entry.append(name,value);group.append(entry);}
+ return group;
+}
+function moveInventoryItem(snapshot,actor,itemMove,fields){
+ const current=sheetSnapshot();
+ if(!state||!current||current.characterId!==snapshot.characterId||actionActorToken(current)?.id!==actor.id||state.playerPreview||characterEditSession)return toast('Выберите токен и откройте его инвентарь.');
+ if(outbox?.data.queue.some(cmd=>cmd.type==='characterItemMove'&&cmd.characterId===snapshot.characterId))return toast('Дождитесь завершения переноса.');
+ queueCommand('characterItemMove',{characterId:snapshot.characterId,tokenId:actor.id,itemMove,sceneId:state.scene.id,previewRevision:state.previewRevision||0,...fields});
+}
+function inventoryMoveControls(snapshot,item){
+ const group=document.createElement('div');group.className='inventory-move';
+ if(snapshot.presetMode||characterEditSession||state?.playerPreview||!snapshot.permissions?.edit)return group;
+ const actor=actionActorToken(snapshot),ready=actor&&actor.floorId===currentFloorID;
+ const note=text=>{const el=document.createElement('small');el.className='muted';el.textContent=text;group.append(el);};
+ const button=(label,fn)=>{
+  const b=document.createElement('button');b.type='button';b.className='subtle';b.textContent=label;b.disabled=!ready;b.onclick=fn;group.append(b);return b;
+ };
+ const drop=item&&button('На землю',()=>moveInventoryItem(snapshot,actor,'drop',{itemId:item.id}));
+ // Enumerate only loaded, visible candidates on explicit request. The
+ // server checks both endpoints again against their actual positions.
+ const pick=button(item?'Передать…':'Подобрать…',()=>{
+  const origin=actionActorToken(snapshot);
+  if(!origin||origin.id!==actor.id)return toast('Выберите токен заново.');
+  const list=document.createElement('select');
+  list.setAttribute('aria-label',item?'Кому передать':'Предмет на земле');
+  const options=[];
+  for(const entry of Object.values((item?state.tokens:state.elements)||{})){
+   if(entry.floorId!==origin.floorId||entry.opacity<=0)continue;
+   if(item?!entry.characterInstanceId||entry.characterInstanceId===snapshot.characterId||!canMove(entry):!entry.interaction?.pickup||!entry.visible)continue;
+   const t=entry.transform,x=item?entry.x:t.x+t.width/2,y=item?entry.y:t.y+t.height/2;
+   const distance=Math.hypot(origin.x-x,origin.y-y);
+   if(distance>origin.size+(item?entry.size/2:0))continue;
+   const name=item?entry.name||state.characterDisplays?.[entry.characterInstanceId]?.name||'Персонаж':entry.name;
+   options.push({id:entry.id,name,x,y,distance});
+  }
+  if(!options.length)return toast(item?'Нет другого подконтрольного персонажа рядом. Для другого игрока положите предмет на землю.':'Подойдите к предмету на земле и повторите подбор.');
+  const seen=new Set(),duplicates=new Set();
+  for(const row of options){if(seen.has(row.name))duplicates.add(row.name);seen.add(row.name);}
+  for(const row of options.sort((a,b)=>a.distance-b.distance)){
+   const label=duplicates.has(row.name)?`${list.length+1}. ${row.name} · ${Math.round(row.x)}, ${Math.round(row.y)}`:row.name;
+   list.add(new Option(label,row.id));
+  }
+  pick.hidden=true;if(drop)drop.hidden=true;group.append(list);
+  const submit=button(item?'Передать':'Подобрать',()=>item?moveInventoryItem(snapshot,actor,'give',{itemId:item.id,targetTokenId:list.value}):moveInventoryItem(snapshot,actor,'take',{element:{id:list.value}}));
+  const cancel=button('Отмена',()=>{list.remove();submit.remove();cancel.remove();if(drop)drop.hidden=false;pick.hidden=false;pick.focus();});
+  list.onchange=()=>{list.title=list.selectedOptions[0].text;};list.onchange();
+  list.focus();
+ });
+ if(!ready)note('Для переноса выберите свой токен на текущем этаже.');
+ else if(item)note('Передаётся одна вещь. Получатель надевает её сам.'+(isEditorView()?'':' Для другого игрока оставьте вещь на земле.'));
  return group;
 }
 function characterSelectInventory(snapshot,id,open=true){
@@ -2994,7 +3058,7 @@ function characterSelectInventory(snapshot,id,open=true){
  const description=document.createElement('p');description.textContent=snapshot.itemDetails?.[item.id]?.description||'Описание предмета не задано.';about.append(description);
  if(editItem){const edit=document.createElement('button');edit.type='button';edit.className='subtle character-item-template-edit';edit.textContent='Редактировать шаблон';edit.onclick=editItem;about.append(edit);}
  if(snapshot.presetMode&&characterEditSession){const remove=document.createElement('button');remove.type='button';remove.className='subtle';remove.textContent='Убрать предмет';remove.onclick=()=>{const d=characterEditSession;if(!d?.presetBase)return;d.inventory=d.inventory.filter(x=>x.id!==item.id);closeInventoryDrawer();renderCharacterPanel();};about.append(remove);}
- intro.append(art,about);inventoryDrawer.append(intro);
+ intro.append(art,about);inventoryDrawer.append(intro,inventoryMoveControls(snapshot,item));
  const resources=renderItemResourceSummary(snapshot,item.id);
  if(!resources.hidden){const heading=document.createElement('h3');heading.textContent='Ресурсы предмета';inventoryDrawer.append(heading,resources);}
  const fields=nonResourceInventoryFields(snapshot,item.id);
@@ -3034,14 +3098,20 @@ function renderCharacterInventory(snapshot,matchedItems=null){
  const stacks=itemStacks(snapshot).order.filter(stack=>!matches||stack.items.some(item=>matches.has(item.id)));
  const items=stacks.map(stack=>stack.item);
  if(!matchedItems){
-  if(characterBrowseItem&&!items.some(item=>item.id===characterBrowseItem))characterBrowseItem='';
+  if(characterBrowseItem&&!items.some(item=>item.id===characterBrowseItem)){
+   characterBrowseItem='';closeInventoryDrawer();
+  }
   if(!characterBrowseItem&&items.length)characterBrowseItem=items[0].id;
   const bar=document.createElement('div');bar.className='character-table-toolbar';
   const filters=document.createElement('div');filters.className='character-table-filters';
   for(const [id,label] of [['all','Все'],['equipped','Экипировано'],['stored','Остальные']]){
    const button=document.createElement('button');button.className='subtle';button.type='button';button.textContent=label;button.setAttribute('aria-pressed',String(characterInventoryFilter===id));button.onclick=()=>{characterInventoryFilter=id;for(const b of filters.children)b.setAttribute('aria-pressed',String(b===button));updateInventoryVisibility();};filters.append(button);
   }
-  bar.append(filters);host.append(bar);
+  bar.append(filters,inventoryMoveControls(snapshot));host.append(bar);
+  if(inventoryMoveNotice?.characterId===snapshot.characterId&&inventoryMoveNotice.until>Date.now()){
+   const status=document.createElement('small');status.className='inventory-move-status muted';status.setAttribute('role','status');
+   status.textContent=inventoryMoveNotice.message;host.append(status);
+  }
  }
  const header=document.createElement('div');header.className='character-table-head character-inventory-head';for(const title of ['ПРЕДМЕТ','ЭКИПИРОВКА']){const label=document.createElement('span');label.textContent=title;header.append(label);}
  host.append(header);
@@ -3173,6 +3243,7 @@ function objectActionMenuItems(element){
  if(!isSceneObject(element))return [];
  const snapshot=characterWatch.snapshot,actor=snapshot&&actionActorToken(snapshot),scene=objectContext();
  if(!actor||directSheetID||presetSheetState||!previewActionAllowed(state,actor.id,previewSwitchPending,pendingActiveSwitch)||sheetEdit)return [['Выберите персонажа',()=>{},true]];
+ if(element.interaction?.pickup&&!state.playerPreview)return [[`Подобрать · ${element.name}`,()=>moveInventoryItem(snapshot,actor,'take',{element:{id:element.id}})]];
  const choices=objectActionChoices(snapshot,element,actionPreviewForSource,catalogDefinitionFields,state?.spatialActionsEnabled);
  return choices.length?choices.map(choice=>[choice.label,()=>{const current=characterWatch.snapshot,target=state?.elements?.[element.id]||state?.elementCatalog?.[element.id];if(scene!==objectContext()||current?.characterId!==snapshot.characterId||!actionActorToken(current)||!objectActionChoices(current,target,actionPreviewForSource,catalogDefinitionFields,state?.spatialActionsEnabled).some(c=>!c.disabled&&c.source.actionId===choice.source.actionId&&(c.source.sourceId||'')===(choice.source.sourceId||'')&&(c.mode?.id||'')===(choice.mode?.id||'')))return toast('Действие больше недоступно');executeRulesetActionChoice(current,choice.source,choice.mode,undefined,element.id);},choice.disabled]):[['Нет доступных действий',()=>{},true]];
 }

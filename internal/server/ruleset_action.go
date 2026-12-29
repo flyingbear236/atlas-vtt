@@ -87,6 +87,7 @@ type actionExecution struct {
 	helpReservation       string
 	offMap                bool
 	objectInteraction     *ObjectInteraction
+	landing               *SceneElement
 	callContext           *actionCallContext
 	combatParticipant     bool
 	combatOwnTurn         bool
@@ -166,6 +167,13 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 	}
 	if err := run.checkTargetAdmission(action); err != nil {
 		return run.failure("target", err)
+	}
+	if action.dropsItem {
+		dest, err := run.throwDestination(req)
+		if err != nil {
+			return run.failure("target", err)
+		}
+		run.landing = &dest
 	}
 	if action.objectAnchor && (progress == nil || progress.Call == nil || progress.Call.Done < progress.Call.Count) && len(session.effectLinks[anchorKey(sceneID, req.Target.ElementID)]) != 0 {
 		return run.failure("target", errActionTargetRejected)
@@ -429,7 +437,7 @@ func (r *actionExecution) consequences(prefix string, block actionConsequences) 
 		}
 	}
 	if block.consume {
-		if err := r.consumeSource(prefix); err != nil {
+		if err := r.consumeSource(prefix, block.drop); err != nil {
 			return prefix + "consume", err
 		}
 	}

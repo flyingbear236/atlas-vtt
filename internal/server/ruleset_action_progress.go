@@ -361,7 +361,7 @@ func (r *actionExecution) runSteps(action compiledAction, req ActionExecutionReq
 		switch step.kind {
 		case "target":
 			// The initial target was verified by the shared execution entry point.
-			if step.impact != nil && step.impact.link != "" && r.callContext != nil && r.callContext.parent != nil {
+			if step.impact != nil && step.impact.shares() && r.callContext != nil && r.callContext.parent != nil {
 				if err := r.prepareShare(progress, step.impact); err != nil {
 					return step.id, err
 				}

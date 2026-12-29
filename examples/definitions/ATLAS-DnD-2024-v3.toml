@@ -422,15 +422,6 @@ cost_scope = "always"
 refill = "never"
 ui = {tab="stats", section="Снаряжение", order=320, view="list", visibility="conditional", visible_when="stat.ammo > 0 OR stat.ammo.current > 0"}
 
-[stat.knives]
-name = "Кинжалы для броска"
-description = "Запас на персонажа. При подборе верните кинжалы вручную."
-default = 0
-resource = true
-cost_scope = "always"
-refill = "never"
-ui = {tab="stats", section="Снаряжение", order=321, view="list", visibility="conditional", visible_when="stat.knives > 0"}
-
 [stat.slots]
 name = "Ячейки 1-го круга"
 description = "Общий запас для подготовленных заклинаний первого круга. За ход тратьте лишь одну ячейку."
@@ -1703,7 +1694,7 @@ spatial = false
 params = {kind="text", amount="number", critical="boolean"}
 returns = {damage="number", heal="number", note="text", critical="boolean", radiant="boolean", searing="number"}
 steps = [
-  {id="target", kind="target", next="done", impact={transition="action.receive", resource="stat.hp", amount="amount", link="effect.ward_guard", share="floor(param.amount / 2)", loss="damage", gain="heal", watch="effect.ward_focus", after="action.hold_focus"}},
+  {id="target", kind="target", next="done", impact={transition="action.receive", resource="stat.hp", amount="amount", link="effect.ward_guard", item_link="effect.amulet_bond", share="floor(param.amount / 2)", loss="damage", gain="heal", watch="effect.ward_focus", after="action.hold_focus"}},
   {id="done", kind="finish", locals={
     defense={type="text", formula="if(param.kind == '', '', if(param.kind == 'кислотный' AND target.stat.absorb_acid, 'absorb', if(param.kind == target.stat.damage_immunity, 'immune', if(param.kind == target.stat.damage_resistance, 'resist', ''))))"},
     weak={type="boolean", formula="param.kind == 'дробящий' AND target.stat.blunt_weak"},
@@ -2343,13 +2334,13 @@ reach = 5
 
 [object.dagger]
 name = "Кинжал"
-description = "1к4, колющий урон. Фехтовальное. Метание расходует один кинжал."
+description = "1к4, колющий урон. Фехтовальное. После броска кинжал лежит у цели."
 tags = ["item.melee_weapon"]
 damage = "1d4"
 actions = ["action.weapon_melee", "action.throw", "action.throw_far"]
-action_ui."action.weapon_melee" = {name="Кинжал", description="До 5 футов. 1к4, колющий урон. Фехтовальное. Метание расходует один кинжал."}
-action_ui."action.throw" = {name="Бросить кинжал", description="До 20 футов. Кинжал списывается из запаса, при подборе верните вручную."}
-action_ui."action.throw_far" = {name="Бросить кинжал · далеко", description="21–60 футов с помехой."}
+action_ui."action.weapon_melee" = {name="Кинжал", description="До 5 футов. 1к4, колющий урон. Фехтовальное."}
+action_ui."action.throw" = {name="Бросить кинжал", description="До 20 футов. Подберите брошенный кинжал у цели через инвентарь."}
+action_ui."action.throw_far" = {name="Бросить кинжал · далеко", description="21–60 футов с помехой. Кинжал останется у цели."}
 strike = "Кинжал"
 damage_kind = "колющий"
 ability = "finesse"
@@ -2369,10 +2360,11 @@ target = "select(character)"
 target_when = "condition.can_attack"
 range = {formula="source.near", unit="ft"}
 spatial_category = "projectile"
-modes.use = {name="Выполнить", cost={act=1, knives=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
+modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
 steps = [
   {id="target", kind="target", next="attack"},
-  {id="attack", kind="call", name="Метание оружия", source="same", target="same", commit="each", candidates=[{id="run", name="Выстрел или бросок", action="action.weapon", args={far=false, melee=false, label="source.shot"}, inherit_source=true}], next="done"},
+  {id="attack", kind="call", name="Метание оружия", source="same", target="same", commit="each", candidates=[{id="run", name="Выстрел или бросок", action="action.weapon", args={far=false, melee=false, label="source.shot"}, inherit_source=true}], next="land"},
+  {id="land", kind="apply", consume="drop", next="done"},
   {id="done", kind="finish"}
 ]
 threat = true
@@ -2385,10 +2377,11 @@ target = "select(character)"
 target_when = "condition.can_attack"
 range = {formula="source.far", unit="ft"}
 spatial_category = "projectile"
-modes.use = {name="Выполнить", cost={act=1, knives=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
+modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="При нуле хитов или под песней гарпии действие недоступно."}]}
 steps = [
   {id="target", kind="target", next="attack"},
-  {id="attack", kind="call", name="Метание оружия · далеко", source="same", target="same", commit="each", candidates=[{id="run", name="Дальняя атака с помехой", action="action.weapon", args={far=true, melee=false, label="source.shot"}, inherit_source=true}], next="done"},
+  {id="attack", kind="call", name="Метание оружия · далеко", source="same", target="same", commit="each", candidates=[{id="run", name="Дальняя атака с помехой", action="action.weapon", args={far=true, melee=false, label="source.shot"}, inherit_source=true}], next="land"},
+  {id="land", kind="apply", consume="drop", next="done"},
   {id="done", kind="finish"}
 ]
 threat = true
@@ -2788,7 +2781,6 @@ stat.hits.base = 8
 stat.bardic.base = true
 stat.casting.base = 2
 stat.slots.base = 2
-stat.knives.base = 2
 stat.level.base = 1
 stat.heroic.base = 1
 stat.hd.base = 1
@@ -2818,6 +2810,7 @@ actions = [
 inventory = [
   {id="leather_one", object="object.leather", equipped=true},
   {id="dagger_one", object="object.dagger", equipped=true},
+  {id="dagger_two", object="object.dagger", equipped=true},
   {id="lute_one", object="object.lute", equipped=true}
 ]
 
@@ -3284,7 +3277,7 @@ actions = ["action.common", "action.abilities", "action.saves", "action.skills",
 [preset.minion]
 name = "Гоблин-приспешник"
 appearance = { species="goblin", variation=["fern", "olive"], outfit="atlas.medieval.bandit:alley" }
-description = "Маленькая фея, опасность 1/8, 25 опыта. Ночное зрение 60 футов. Три кинжала. Когда брошен последний, снимите предмет. Бонусным действием можно отойти или спрятаться."
+description = "Маленькая фея, опасность 1/8, 25 опыта. Ночное зрение 60 футов. Три кинжала. Бонусным действием можно отойти или спрятаться."
 kind = "monster"
 folder = "D&D 2024/Первая встреча"
 stat.str.base = 8
@@ -3295,10 +3288,13 @@ stat.wis.base = 8
 stat.cha.base = 8
 stat.hits.base = 7
 stat.size.base = 1
-stat.knives.base = 3
 stat.rank_stealth.base = 2
 actions = ["action.common", "action.abilities", "action.saves", "action.skills", "action.nimble"]
-inventory = [{id="dagger_one", object="object.dagger", equipped=true}]
+inventory = [
+  {id="dagger_one", object="object.dagger", equipped=true},
+  {id="dagger_two", object="object.dagger", equipped=true},
+  {id="dagger_three", object="object.dagger", equipped=true}
+]
 
 [preset.goblin]
 name = "Гоблин-воитель"
@@ -3640,6 +3636,152 @@ tags = ["action.defend"]
 target = "self"
 cost = {reaction=1}
 reaction = {trigger="check", only=true, targets="recipient", kind="damage", tag="action.ranged", effect="reduce", bonus=-7, radius=97.536, target_when="stat.hp.can_act", early=true, policies=["manual","ask","auto"], policy="ask", timeout=30}
+
+[stat.guardian]
+name = "Может защищать носителя амулета"
+default = false
+
+[stat.guarding]
+name = "Связан с амулетом"
+default = false
+
+[effect.amulet_bond]
+name = "Охрана носителя амулета"
+description = "Страж принимает половину урона носителя до защит, с округлением вниз. Снятие амулета прекращает связь."
+tags = ["effect.modifier"]
+application = ["action"]
+target = "stat.guarding"
+formula = "true"
+
+[object.guardian_amulet]
+name = "Амулет стража"
+description = "Передайте носителю, наденьте и выберите «Связать со стражем». Для разрыва связи снимите амулет."
+tags = ["item.gear"]
+actions = ["action.amulet_bond"]
+
+[action.amulet_bond]
+name = "Связать со стражем"
+description = "Выберите свободного стража в пределах 60 футов. Пока амулет надет, видимый атакующему страж с хитами принимает половину урона вместо вас. Оберег рубежа имеет приоритет. Дальнейшую дистанцию отслеживает ГМ."
+ui = {tab="actions", section="Связи", view="list"}
+target = "select(character)"
+target_when = "target.stat.guardian AND NOT target.stat.guarding AND target.stat.hp.current > 0"
+range = {formula="60", unit="ft"}
+modes.use = {name="Выбрать стража", cost={}, requirements=[{when="NOT stat.guardian",message="Сначала передайте амулет тому, кого будет защищать страж."}]}
+grant = {effect="effect.amulet_bond", group="guardian", duration=-1, while_equipped=true}
+message = "{target.name} защищает носителя амулета. Снимите амулет, чтобы разорвать связь."
+
+[action.guardian_fist]
+name = "Удар кулаком"
+description = "5 футов, 2к6 + 4 дробящего урона."
+tags = ["action.melee"]
+ui = {tab="actions", section="Атаки", view="list"}
+target = "select(character)"
+target_when = "condition.can_attack"
+range = {formula="5", unit="ft"}
+spatial_category = "melee"
+modes.use = {name="Выполнить", cost={act=1}, requirements=[{when="stat.hp.can_act", message="Сейчас нельзя атаковать."}]}
+steps = [
+  {id="target", kind="target", next="attack"},
+  {id="attack", kind="call", name="Кулак", source="none", target="same", commit="each", candidates=[
+    {id="run", name="Кулак", action="action.natural_strike", args={label="'Кулак'", dice_set="'2d6'", kind="'дробящий'", pack=false, knockdown=-1}}
+  ], next="done"},
+  {id="done", kind="finish"}
+]
+threat = true
+
+[preset.shield_guardian]
+name = "Страж-щитоносец"
+description = "Игровая адаптация. Один удар кулаком и защита носителя. Передайте амулет союзнику. Остальные атаки, регенерацию, щит и хранение заклинания ведёт ГМ."
+kind = "monster"
+folder = "D&D 2024/Конструкты"
+stat.hits.base = 142
+stat.ac_override.base = 17
+stat.str.base = 18
+stat.dex.base = 8
+stat.con.base = 18
+stat.int.base = 7
+stat.wis.base = 10
+stat.cha.base = 3
+stat.mon_pb.base = 3
+stat.size.base = 3
+stat.guardian.base = true
+actions = ["action.common", "action.abilities", "action.saves", "action.skills", "action.guardian_fist"]
+inventory = [{id="amulet", object="object.guardian_amulet", equipped=false}]
+
+[stat.stuck]
+name = "Оружие прилипло"
+default = false
+
+[effect.sticky_shield]
+name = "Оружие на липком щите"
+description = "Снимите застрявшее оружие. После согласованной с ГМом проверки выберите «Освободить оружие» и снова наденьте его. Снятие щита тоже разрывает связь."
+tags = ["effect.modifier"]
+application = ["action"]
+target = "stat.stuck"
+formula = "true"
+
+[action.common.unstick]
+name = "Освободить оружие"
+target = "self"
+description = "После успешной проверки по решению ГМа снимите отметку и снова наденьте оружие."
+ui = {tab="actions", section="Связи", view="list", visibility="conditional", visible_when="stat.stuck"}
+off_turn = true
+remove_effect = {effect="effect.sticky_shield", from_any=true}
+message = "{actor.name} освобождает оружие. Снова наденьте его в инвентаре."
+
+[object.sticky_shield]
+name = "Липкий щит"
+description = "Даёт КД +2. После промаха по щиту ГМ решает, прилипло ли оружие, и выбирает атакующего."
+tags = ["item.armor"]
+effects = ["effect.shield"]
+actions = ["action.stick_weapon"]
+
+[action.stick_weapon]
+name = "Удержать оружие щитом"
+description = "После решения ГМа выберите атакующего рядом. Он снимает прилипшее оружие вручную. Снятие щита освобождает оружие."
+ui = {tab="actions", section="Связи", view="list"}
+off_turn = true
+target = "select(character)"
+target_when = "NOT target.stat.stuck"
+range = {formula="5", unit="ft"}
+spatial_category = "melee"
+modes.use = {name="Выбрать атакующего", cost={reaction=1}, requirements=[{when="stat.hp.can_act", message="Сейчас нельзя использовать щит."}]}
+grant = {effect="effect.sticky_shield", duration=-1, while_equipped=true}
+message = "{target.name}, снимите прилипшее оружие. После успешной проверки выберите «Освободить оружие»."
+
+[object.spear]
+name = "Копьё"
+description = "Удар одной рукой до 5 футов. 1к6 колющего урона."
+tags = ["item.melee_weapon"]
+actions = ["action.weapon_melee"]
+action_ui."action.weapon_melee" = {name="Удар копьём", description="До 5 футов. 1к6 колющего урона."}
+strike = "Копьё"
+damage = "1d6"
+damage_kind = "колющий"
+ability = "str"
+mastery = "none"
+sneak = false
+ambush = false
+reach = 5
+
+[preset.kuo_toa]
+name = "Куо-тоа"
+description = "Игровая адаптация. Удар копьём и липкий щит. ГМ выбирает момент реакции, застрявшее оружие, проверку и цену освобождения. Сеть и особые чувства остаются за столом."
+kind = "monster"
+folder = "D&D 2024/Подземье"
+stat.hits.base = 18
+stat.str.base = 13
+stat.dex.base = 10
+stat.con.base = 11
+stat.int.base = 11
+stat.wis.base = 10
+stat.cha.base = 8
+stat.ac_override.base = 11
+actions = ["action.common", "action.abilities", "action.saves", "action.skills"]
+inventory = [
+  {id="spear", object="object.spear", equipped=true},
+  {id="sticky", object="object.sticky_shield", equipped=true}
+]
 
 [preset.stone_giant]
 stat.song_target.base = true

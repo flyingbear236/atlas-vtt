@@ -21,6 +21,8 @@ type compiledAction struct {
 	hasAura                     bool
 	controlledArea              bool
 	movementLink                bool
+	consumesItem                bool
+	dropsItem                   bool
 	linkRelease                 bool
 	impacts                     []impactCall
 	effectParents               map[string]bool
@@ -62,6 +64,7 @@ type actionConsequences struct {
 	removeLink   bool
 	removeAny    bool
 	consume      bool
+	drop         bool
 	door         string
 	area         *areaPlan
 	grant        *effectGrantPlan
@@ -604,6 +607,8 @@ func isFollowerEffect(effect *defs.RulesetFields) bool {
 
 func (a *compiledAction) markMovementLink(effects map[string]*defs.RulesetFields) {
 	eachItemConsequence(*a, func(block actionConsequences, _ bool) {
+		a.consumesItem = a.consumesItem || block.consume
+		a.dropsItem = a.dropsItem || block.drop
 		if a.selector == "select(object)" {
 			for _, write := range block.apply {
 				if len(write.path) == 3 && write.path[0] == "target" && write.path[1] == "object" && !slices.Contains(a.objectFields, write.path[2]) {
@@ -626,7 +631,8 @@ func (a *compiledAction) markMovementLink(effects map[string]*defs.RulesetFields
 func (c *expressionCompiler) compileActionConsequences(site expressionSite, prefix string, fields map[string]any) (actionConsequences, error) {
 	var out actionConsequences
 	key := site.owner + "." + prefix
-	out.consume = fields["consume"] == "source"
+	out.drop = fields["consume"] == "drop"
+	out.consume = fields["consume"] == "source" || out.drop
 	out.door, _ = fields["door"].(string)
 	if area, ok := fields["area"].(map[string]any); ok {
 		var err error

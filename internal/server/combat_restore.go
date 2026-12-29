@@ -84,7 +84,7 @@ func (ss *Session) applyCombat(sc *Scene, b *changeBuilder, now time.Time) (func
 			}
 			changed[k.ID] = true
 		case "element":
-			if k.Component != "interaction" || x.After == nil {
+			if k.Component != "" && (k.Component != "interaction" || x.After == nil) {
 				return nil, errEditConflict
 			}
 			if !elements {
@@ -92,6 +92,15 @@ func (ss *Session) applyCombat(sc *Scene, b *changeBuilder, now time.Time) (func
 				elements = true
 			}
 			err = editApply(next.Elements, x)
+			if k.Component == "" {
+				e := next.Elements[k.ID]
+				if x.After == nil {
+					e = old.Elements[k.ID]
+				}
+				if item := groundItem(e); item == nil || ss.Ruleset.Registry.Objects[item.ObjectID] == nil || next.Layers[e.LayerID].FloorID != e.FloorID {
+					return nil, errEditConflict
+				}
+			}
 		case "token":
 			if k.Component == "" {
 				if !tokens {

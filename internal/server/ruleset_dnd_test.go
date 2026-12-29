@@ -621,7 +621,7 @@ func TestCS2SingleShotLoad(t *testing.T) {
 }
 
 // The same small ruleset as the load control, with one authored burst action.
-func TestCS2SharedFire(t *testing.T) {
+func sharedFireRules(t *testing.T) string {
 	base := r1Read(t, "testdata/cs2/single-shot.toml")
 	base = strings.Replace(base, `stock = {loaded=25, reserve=4}`, "shot_s = 2.75\nshot_rounds = 3\ndamage = 30\narmor_ratio = 70\ncapacity = 25\n"+`stock = {loaded=25, reserve=4}`, 1)
 	base = strings.Replace(base, `actions = ["action.shot"]`, `actions = ["action.shot", "action.gun.fire"]`, 1)
@@ -693,6 +693,11 @@ id = "test_carbine"
 object = "object.test_carbine"
 equipped = true
 `
+	return base
+}
+
+func TestCS2SharedFire(t *testing.T) {
+	base := sharedFireRules(t)
 	for _, tc := range []struct {
 		id                        string
 		capacity, loaded, reserve int
@@ -821,6 +826,8 @@ func TestWorkingDNDAppearance(t *testing.T) {
 		{id: "empyrean"},
 		{id: "cyclops_oracle"},
 		{id: "stone_giant"},
+		{id: "shield_guardian"},
+		{id: "kuo_toa"},
 		{id: "clay_golem"},
 		{id: "commander", species: "human", outfit: "atlas.medieval.guard:mail_guard"},
 		{id: "spectator"},

@@ -105,6 +105,16 @@ func prepareDefinitionCharacters(session *Session, ruleset RulesetSnapshot, camp
 	if err := validateResourceOverlayConfig(session.ResourceOverlays, next); err != nil {
 		return nil, fmt.Errorf("resource overlay config: %w", err)
 	}
+	for _, scene := range session.Scenes {
+		for _, e := range scene.Elements {
+			if item := groundItem(e); item != nil {
+				probe := *item
+				if obj := next.Objects[item.ObjectID]; obj == nil || initializeItemResources(&probe, obj) != nil {
+					return nil, fmt.Errorf("Сначала подберите «%s» на сцене «%s»", e.Name, scene.Name)
+				}
+			}
+		}
+	}
 	current, err := MergeDefinitionRegistries(sessionRegistries(session))
 	if err != nil {
 		return nil, err

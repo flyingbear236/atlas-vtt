@@ -127,7 +127,7 @@ func (call *actionCall) bindSignature(table map[string]any, actions map[string]A
 }
 
 func (s actionStep) visitCallFields(prefix string, visit func(string, *callExpression, int)) {
-	if s.impact != nil && s.impact.link != "" {
+	if s.impact != nil && s.impact.shares() {
 		visit(prefix+"impact.share", &s.impact.share, -1)
 	}
 	for i := range s.outputs {

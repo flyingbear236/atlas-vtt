@@ -286,6 +286,8 @@ type Command struct {
 	EffectID                 string                      `json:"effectId,omitempty"`
 	TimedEffectID            string                      `json:"timedEffectId,omitempty"`
 	ItemID                   string                      `json:"itemId,omitempty"`
+	ItemMove                 string                      `json:"itemMove,omitempty"`
+	TargetTokenID            string                      `json:"targetTokenId,omitempty"`
 	ObjectID                 string                      `json:"objectId,omitempty"`
 	ItemCount                int                         `json:"itemCount,omitempty"`
 	ItemGrants               []characterItemGrant        `json:"itemGrants,omitempty"`

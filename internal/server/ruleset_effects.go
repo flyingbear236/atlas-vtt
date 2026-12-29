@@ -527,7 +527,7 @@ func (r *actionExecution) recordOperation(draft CharacterInstance, op ActionOper
 	r.result.messageTemplates = append(r.result.messageTemplates, &actionMessage{})
 }
 
-func (r *actionExecution) consumeSource(prefix string) error {
+func (r *actionExecution) consumeSource(prefix string, drop bool) error {
 	if r.result.Source == nil {
 		return fmt.Errorf("consume requires an inventory source")
 	}
@@ -537,9 +537,18 @@ func (r *actionExecution) consumeSource(prefix string) error {
 	if i < 0 {
 		return fmt.Errorf("source has already been consumed")
 	}
-	retainStackHotkeys(&c, c.Inventory[i], r.session.Ruleset, r.registry)
-	c.Inventory = slices.Delete(c.Inventory, i, i+1)
-	r.recordOperation(c, ActionOperation{Kind: "consume", Instance: ref}, prefix+"consume", "Предмет израсходован.")
+	item := detachItem(&c, i, r.session.Ruleset, r.registry)
+	message := "Предмет израсходован."
+	if drop {
+		if r.landing == nil {
+			return fmt.Errorf("Нет места для предмета")
+		}
+		r.landing.ID = id()
+		r.landing.Interaction.Item = &item
+		r.plan.object = r.landing
+		message = "Предмет на земле у цели. Подберите его через инвентарь."
+	}
+	r.recordOperation(c, ActionOperation{Kind: "consume", Instance: ref}, prefix+"consume", message)
 	return nil
 }
 

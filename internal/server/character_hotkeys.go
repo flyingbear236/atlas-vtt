@@ -131,7 +131,7 @@ func defaultCharacterHotkeys(ruleset RulesetSnapshot, characterID string, preset
 
 // Upgrade existing instance bindings before deletion makes their object unknown.
 func retainStackHotkeys(instance *CharacterInstance, item InventoryItem, ruleset RulesetSnapshot, registry EffectiveRegistry) {
-	if registry.mechanics == nil || !registry.mechanics.objects[item.ObjectID].stackable {
+	if registry.mechanics == nil || !registry.mechanics.objects[item.ObjectID].canStack(item) {
 		return
 	}
 	var preset *CharacterPresetDefinition
@@ -291,9 +291,9 @@ func characterCanBindAction(ruleset RulesetSnapshot, registry EffectiveRegistry,
 	} else {
 		for _, item := range effectiveCharacterConfig(instance, registry).Inventory {
 			object := registry.mechanics.objects[item.ObjectID]
-			if choice.SourceID != "" && item.ID == choice.SourceID || objectID != "" && item.ObjectID == objectID && object.stackable {
+			if choice.SourceID != "" && item.ID == choice.SourceID || objectID != "" && item.ObjectID == objectID && object.canStack(item) {
 				grants = object.actions
-				if object.stackable {
+				if object.canStack(item) {
 					choice.SourceID, choice.ObjectID = "", item.ObjectID
 				}
 				break

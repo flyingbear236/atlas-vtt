@@ -36,6 +36,11 @@ type objectMechanics struct {
 	stackable        bool
 }
 
+// A count cannot distinguish individual fields, charges or magazines.
+func (o objectMechanics) canStack(item InventoryItem) bool {
+	return o.stackable && item.Fields == nil && len(o.resources) == 0
+}
+
 type rulesetMechanics struct {
 	events       map[string]*defs.RulesetFields
 	eventOptions []rulesetEventView

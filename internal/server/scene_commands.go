@@ -960,6 +960,10 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			restore = func() { delete(scene.Elements, element.ID) }
 		case "elementUpdate":
 			element, ok := scene.Elements[command.Element.ID]
+			if groundItem(element) != nil {
+				issue = errGroundEdit.Error()
+				break
+			}
 			if !ok {
 				issue = "Элемент не найден"
 				break
@@ -1104,6 +1108,10 @@ func (s *Server) contentCommand(session *Session, peer *peer, command Command) {
 			}
 		case "elementDelete":
 			element, ok := scene.Elements[command.Element.ID]
+			if groundItem(element) != nil {
+				issue = errGroundEdit.Error()
+				break
+			}
 			if !ok {
 				issue = "Элемент не найден"
 				break

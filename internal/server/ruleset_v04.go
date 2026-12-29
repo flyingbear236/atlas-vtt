@@ -584,8 +584,8 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 	if _, err := rulesource.String(fields, "message", false); err != nil {
 		return err
 	}
-	if v, ok := fields["consume"]; ok && v != "source" {
-		return fmt.Errorf("consume must be source")
+	if v, ok := fields["consume"]; ok && v != "source" && !(v == "drop" && selector == "select(character)") {
+		return fmt.Errorf("consume requires source, or drop with select(character)")
 	}
 	if raw, ok := fields["grant"]; ok {
 		g, ok := raw.(map[string]any)

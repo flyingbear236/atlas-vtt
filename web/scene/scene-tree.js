@@ -335,10 +335,14 @@ export class SceneTreeRuntime{
     const interactive=isSceneObject(el);
     row.append(iconNode(interactive?'object':'image'));if(interactive)row.classList.add('tree-interactive-object');
     const name=text('span','tree-item-name',el.name||'Изображение');row.append(name);row.onclick=()=>{if(assetLocked(this.state,el))return;this.setFloor(el.floorId,true);this.selectElement(el.id);};row.onpointerdown=e=>{if(e.button===0&&!e.target.closest('button')){e.preventDefault();this.startDrag(e,'image',el.id);}};
-    appendImageControls(row,'изображение',el.visible,assetLocked(this.state,el),properties=>this.elementChange(el.id,properties));
+    if(el.interaction?.pickup){
+      row.onpointerdown=null;row.onclick=()=>this.focusElement(el);
+      row.title='Предмет на земле. Для подбора выберите токен рядом и откройте инвентарь.';
+    }else appendImageControls(row,'изображение',el.visible,assetLocked(this.state,el),properties=>this.elementChange(el.id,properties));
     this.rowContext(row,()=>this.imageMenuItems(this.state.elements[el.id]||el),{kind:'image',id:el.id});return row;
   }
   imageMenuItems(el){
+    if(el.interaction?.pickup)return [...this.objectActionMenuItems(el),null,['Центрировать',()=>this.focusElement(el)]];
     const interactive=isSceneObject(el),locked=assetLocked(this.state,el);
     return [
     [locked?'Разблокировать':'Заблокировать',()=>this.elementChange(el.id,{locked:!locked})],

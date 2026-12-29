@@ -139,7 +139,7 @@ func inventorySheetDetails(registry EffectiveRegistry, items []InventoryItem, ef
 		var detail inventorySheetDetail
 		if mechanics := registry.mechanics; mechanics != nil {
 			compiled := mechanics.objects[item.ObjectID]
-			detail.Stackable = compiled.stackable
+			detail.Stackable = compiled.canStack(item)
 			if !effectsOnly {
 				detail.ActionUI = compiled.actionUI
 			}

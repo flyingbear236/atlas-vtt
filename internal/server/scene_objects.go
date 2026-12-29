@@ -35,6 +35,8 @@ type ObjectReaction struct {
 }
 
 type ObjectInteraction struct {
+	Item             *InventoryItem            `json:"item,omitempty"`
+	Pickup           bool                      `json:"pickup,omitempty"`
 	AvailableActions []string                  `json:"availableActions,omitempty"`
 	Attributes       map[string]any            `json:"attributes,omitempty"`
 	Disabled         bool                      `json:"disabled,omitempty"`
@@ -84,7 +86,7 @@ func objectName(e SceneElement) string {
 func projectObjectElement(e SceneElement) SceneElement {
 	// Neither snapshots nor incremental scene deltas carry unrevealed messages.
 	if e.Interaction != nil {
-		e.Interaction = &ObjectInteraction{Disabled: e.Interaction.Disabled, AvailableActions: objectActionIDs(e.Interaction)}
+		e.Interaction = &ObjectInteraction{Disabled: e.Interaction.Disabled, Pickup: e.Interaction.Item != nil, AvailableActions: objectActionIDs(e.Interaction)}
 	}
 	return e
 }
@@ -112,6 +114,9 @@ func objectMediaIDs(i *ObjectInteraction) []string {
 func validateObjectInteraction(ss *Session, i *ObjectInteraction) error {
 	if i == nil {
 		return nil
+	}
+	if i.Item != nil || i.Pickup {
+		return errGroundEdit
 	}
 	if len(i.AvailableActions) > 0 {
 		return fmt.Errorf("Список доступных действий вычисляется сервером")
@@ -558,6 +563,10 @@ func (s *Server) saveSceneObject(w http.ResponseWriter, r *http.Request) {
 		}
 		if raster.UniversalMedia(a) && !mediaReady(s.root, a, "scene") {
 			fail(w, 400, "Представление сцены не подготовлено")
+			return
+		}
+		if groundItem(old) != nil {
+			fail(w, 400, errGroundEdit.Error())
 			return
 		}
 		if err := validateObjectInteraction(ss, req.Interaction); err != nil {

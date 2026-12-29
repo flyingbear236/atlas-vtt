@@ -149,7 +149,17 @@ func BenchmarkWeaponComposition(b *testing.B) {
 					ss := f.session
 					ss.CombatSettings.ActionRollMode = mode
 					actor, target := ss.CharacterInstances[c.actor], ss.CharacterInstances[c.target]
+					throws := rs.actionPlans[c.action].dropsItem
 					attacks = append(attacks, func() {
+						// Restore both sides of the throw before replaying this fixture.
+						if throws {
+							for id, e := range f.sceneA.Elements {
+								if groundItem(e) != nil {
+									delete(f.sceneA.Elements, id)
+									f.sceneA.applyElementRuntimeChange(e, true, SceneElement{}, false)
+								}
+							}
+						}
 						actorEffects := len(ss.CharacterInstances[c.actor].TimedEffects)
 						targetEffects := len(ss.CharacterInstances[c.target].TimedEffects)
 						ss.CharacterInstances[c.actor], ss.CharacterInstances[c.target] = actor, target

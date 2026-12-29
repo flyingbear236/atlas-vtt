@@ -92,7 +92,7 @@ func (b *changeBuilder) objectFields(value any) map[string]json.RawMessage {
 // These backups already exist for command rollback. Use the first backup
 // across checkpoints and compare it with the final state exactly once.
 type actionChangeBefore struct {
-	objects      []SceneElement
+	objects      []*objectChange
 	turn         *actionCommit
 	characters   map[string]CharacterInstance
 	areas        map[*Scene][]AreaEffect
@@ -140,8 +140,8 @@ func (before *actionChangeBefore) includeAction(ss *Session, action *actionCommi
 	if action.preparationScene != nil {
 		rememberFirst(before.preparations, action.preparationScene, action.previousPreparations)
 	}
-	if old := action.previousObject; old != nil {
-		before.objects = append(before.objects, *old)
+	if action.object != nil {
+		before.objects = append(before.objects, action.object)
 	}
 	for id, c := range action.previous {
 		rememberFirst(before.characters, id, c)
@@ -164,9 +164,8 @@ func (before *actionChangeBefore) includeAction(ss *Session, action *actionCommi
 }
 
 func (before *actionChangeBefore) record(b *changeBuilder, ss *Session) {
-	for _, old := range before.objects {
-		sc := ss.Scenes[b.set.SceneID]
-		b.record(changeKey{SceneID: sc.ID, Entity: "element", ID: old.ID, Component: "interaction"}, old.Interaction, true, sc.Elements[old.ID].Interaction, true)
+	for _, change := range before.objects {
+		change.record(b)
 	}
 	if turn := before.turn; turn != nil {
 		sc := turn.turnScene

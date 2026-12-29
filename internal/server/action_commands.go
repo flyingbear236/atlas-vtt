@@ -308,7 +308,7 @@ func actionHistoryPageForPeer(session *Session, p *peer, beforeRevision uint64) 
 // Executor replacements are detached, validated drafts. Keep the original
 // instance values until the atomic session rename succeeds.
 type actionCommit struct {
-	previousObject                                                                                 *SceneElement
+	object                                                                                         *objectChange
 	turnClock                                                                                      *effectClockBatch
 	turnRevision, turnCharacterRevision                                                            uint64
 	initiativeToken                                                                                string
@@ -386,6 +386,9 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	}
 	if err := a.validateSpatialRequest(req); err != nil {
 		return nil, err
+	}
+	if plan.consumesItem && req.SourceID != "" && session.itemBusy(req.CharacterID, req.SourceID) {
+		return nil, errItemBusy
 	}
 
 	var turnAction *maptools.TurnAction
@@ -871,11 +874,8 @@ func (m *actionCommit) apply(session *Session) {
 	if m.plan != nil {
 		if next := m.plan.object; next != nil {
 			sc := session.Scenes[m.plan.SceneID]
-			old := sc.Elements[next.ID]
-			m.previousObject = &old
-			sc.Elements[next.ID] = *next
-			sc.Revision++
-			sc.applyElementRuntimeChange(old, true, *next, true)
+			m.object = &objectChange{scene: sc, before: sc.Elements[next.ID], after: *next}
+			m.object.apply()
 		}
 		if len(m.plan.doors) > 0 {
 			m.applyDoors(session)
@@ -1012,11 +1012,8 @@ func (m *actionCommit) rollback(session *Session) {
 	if m.plan != nil && m.plan.placement != nil && m.plan.placement.rollback != nil {
 		m.plan.placement.rollback()
 	}
-	if old := m.previousObject; old != nil {
-		sc := session.Scenes[m.plan.SceneID]
-		sc.Elements[old.ID] = *old
-		sc.Revision--
-		sc.runtime = nil
+	if m.object != nil {
+		m.object.rollback()
 	}
 	if m.turnClock != nil {
 		m.turnClock.rollback()
@@ -1084,9 +1081,8 @@ func (m *actionCommit) rollback(session *Session) {
 }
 
 func (s *Server) publishAction(session *Session, m *actionCommit) {
-	if old := m.previousObject; old != nil {
-		scene := session.Scenes[m.entry.SceneID]
-		s.publishElement(session, scene.ID, *old, true, scene.Elements[old.ID], true, false)
+	if m.object != nil {
+		m.object.publish(s, session)
 	}
 	if m.plan != nil && m.plan.placement != nil {
 		for p := range s.peers {

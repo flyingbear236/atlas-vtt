@@ -84,6 +84,9 @@ func editElements(ss *Session, sc *Scene, items []elementEdit, b *changeBuilder)
 	var files []string
 	for _, item := range items {
 		v, ok := sc.Elements[item.ID]
+		if groundItem(v) != nil {
+			return nil, nil, errGroundEdit
+		}
 		if !ok || before[item.ID].ID != "" {
 			return nil, nil, errEditConflict
 		}
@@ -152,6 +155,9 @@ func editElements(ss *Session, sc *Scene, items []elementEdit, b *changeBuilder)
 // room only up to the nearest free slot above it in the same history entry.
 func insertElement(sc *Scene, item elementEdit, b *changeBuilder) (func(), []string, error) {
 	v, ok := sc.Elements[item.ID]
+	if groundItem(v) != nil {
+		return nil, nil, errGroundEdit
+	}
 	layer := sc.Layers[item.LayerID]
 	if !ok || layer.Kind != layerKindVisual || layer.FloorID != item.FloorID {
 		return nil, nil, errEditConflict

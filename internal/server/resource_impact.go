@@ -14,10 +14,14 @@ import (
 // A pure named calculation can describe how to split its input, and which
 // self-sourced effect listens to the caller's actual resource write.
 type impactRule struct {
+	itemLink                                         string
 	transition                                       string
 	resource, amount, link, loss, gain, watch, after string
 	share                                            callExpression
 }
+
+func (rule *impactRule) shares() bool { return rule.link != "" || rule.itemLink != "" }
+
 type impactCall struct {
 	step, action, result string
 	rule                 *impactRule
@@ -28,7 +32,7 @@ func parseImpactRule(raw any) (*impactRule, error) {
 	if !ok {
 		return nil, fmt.Errorf("impact requires a table")
 	}
-	if err := defs.CheckStepFields(f, "resource amount link share loss gain watch after transition"); err != nil {
+	if err := defs.CheckStepFields(f, "resource amount link item_link share loss gain watch after transition"); err != nil {
 		return nil, err
 	}
 	rule := &impactRule{}
@@ -36,10 +40,20 @@ func parseImpactRule(raw any) (*impactRule, error) {
 	if rule.resource, err = callReference(f["resource"], "stat"); err != nil {
 		return nil, err
 	}
-	if f["link"] != nil || f["share"] != nil || f["amount"] != nil || f["loss"] != nil || f["gain"] != nil {
+	if f["item_link"] != nil {
+		if rule.itemLink, err = callReference(f["item_link"], "effect"); err != nil {
+			return nil, err
+		}
+	}
+	if f["link"] != nil {
 		if rule.link, err = callReference(f["link"], "effect"); err != nil {
 			return nil, err
 		}
+	}
+	if !rule.shares() && (f["share"] != nil || f["amount"] != nil || f["loss"] != nil || f["gain"] != nil) {
+		return nil, fmt.Errorf("impact sharing requires link or item_link")
+	}
+	if rule.shares() {
 		for key, field := range map[string]*string{"amount": &rule.amount, "loss": &rule.loss, "gain": &rule.gain, "share": &rule.share.source} {
 			if *field, err = rulesource.String(f, key, key != "gain"); err != nil {
 				return nil, err
@@ -52,7 +66,7 @@ func parseImpactRule(raw any) (*impactRule, error) {
 			return nil, err
 		}
 	}
-	if f["watch"] != nil || f["after"] != nil || rule.link == "" && rule.transition == "" {
+	if f["watch"] != nil || f["after"] != nil || !rule.shares() && rule.transition == "" {
 		if rule.watch, err = callReference(f["watch"], "effect"); err != nil {
 			return nil, err
 		}
@@ -100,7 +114,7 @@ func (rule *impactRule) validate(s *RulesetSnapshot, a compiledAction) error {
 	if !stat.IsResource() || stat.Type != defs.StatTypeInteger || a.selector != "select(character)" || !a.spatialPolicy.disabled || len(a.returns) == 0 || len(a.steps) != 2 || a.steps[1].kind != "finish" || len(a.steps[0].locals) > 0 {
 		return fmt.Errorf("expected integer resource and non-spatial target/finish calculation")
 	}
-	if rule.link != "" && (s.Registry.Effects[rule.link] == nil || a.params[rule.amount] != exprNumber || a.returns[rule.loss] != exprNumber || rule.gain != "" && a.returns[rule.gain] != exprNumber || rule.share.program == nil || rule.share.program.UsesRandom) {
+	if rule.shares() && (rule.link != "" && s.Registry.Effects[rule.link] == nil || rule.itemLink != "" && s.Registry.Effects[rule.itemLink] == nil || a.params[rule.amount] != exprNumber || a.returns[rule.loss] != exprNumber || rule.gain != "" && a.returns[rule.gain] != exprNumber || rule.share.program == nil || rule.share.program.UsesRandom) {
 		return fmt.Errorf("expected link effect, numeric input, pure share and numeric loss/gain outputs")
 	}
 	if rule.transition != "" {
@@ -167,31 +181,60 @@ func (r *actionExecution) linkedTarget(p *actionProgress, rule *impactRule) (imp
 			!slices.ContainsFunc(source.TimedEffects, func(parent TimedEffect) bool { return parent.ID == e.ParentID && parent.activeAddressed() }) {
 			break
 		}
-		var idsBuf [1]string
-		ids := ss.sceneTokensForCharacter(source.ID, p.SceneID, idsBuf[:0])
-		if len(ids) != 1 {
-			break
+		return r.shareRecipient(p, rule, source, e.ID)
+	}
+	// Equipment can point in the opposite direction: the injured owner
+	// granted the link to the recipient. Resolve only indexed dependents.
+	if rule.itemLink != "" {
+		var found impactShare
+		for cid := range ss.effectLinks[target.ID] {
+			recipient := ss.CharacterInstances[cid]
+			for _, e := range recipient.TimedEffects {
+				if e.EffectID != rule.itemLink || !e.WhileEquipped || e.Source.CharacterID != target.ID || !e.activeAddressed() || effectLinkBroken(target, r.registry, e) {
+					continue
+				}
+				if candidate, ok := r.shareRecipient(p, rule, recipient, e.ID); ok && (found.Link == "" || candidate.Link < found.Link) {
+					found = candidate
+				}
+			}
 		}
-		ref := replyTarget{ids[0], source.ID}
-		a := r.callContext.audience
-		if a == nil || !a.seesLinkedTarget(ref) || !a.seesCharacter(source.ID, false) {
-			break
-		}
-		t := a.scene.Tokens[ref.Token]
-		if p.InCombat && !initiativeContains(a.scene, t.ID) || reactionController(ss, a.scene, t) == "" {
-			break
-		}
-		if current, ok := source.ResourceCurrent[rule.resource]; ok && current.Integer() <= 0 {
-			break
-		}
-		return impactShare{Target: ref, Link: e.ID, Owners: strings.Join(t.OwnerIDs, "\x00")}, true
+		return found, found.Link != ""
 	}
 	return impactShare{}, false
 }
 
+func (r *actionExecution) shareRecipient(p *actionProgress, rule *impactRule, source CharacterInstance, link string) (impactShare, bool) {
+	ss := r.session
+	if source.ID == "" || source.ID == p.Request.CharacterID || source.ID == p.Request.Target.CharacterID {
+		return impactShare{}, false
+	}
+	var idsBuf [1]string
+	ids := ss.sceneTokensForCharacter(source.ID, p.SceneID, idsBuf[:0])
+	if len(ids) != 1 {
+		return impactShare{}, false
+	}
+	ref := replyTarget{ids[0], source.ID}
+	a := r.callContext.audience
+	if a == nil || !a.seesLinkedTarget(ref) || !a.seesCharacter(source.ID, false) {
+		return impactShare{}, false
+	}
+	t := a.scene.Tokens[ref.Token]
+	if p.InCombat && !initiativeContains(a.scene, t.ID) || reactionController(ss, a.scene, t) == "" {
+		return impactShare{}, false
+	}
+	if current, ok := source.ResourceCurrent[rule.resource]; ok && current.Integer() <= 0 {
+		return impactShare{}, false
+	}
+	return impactShare{Target: ref, Link: link, Owners: strings.Join(t.OwnerIDs, "\x00")}, true
+}
+
 func (r *actionExecution) prepareShare(p *actionProgress, rule *impactRule) error {
 	parent := r.callContext.parent
-	if p.OffMap || parent.Request.Target == nil || len(r.session.CharacterInstances[parent.Request.Target.CharacterID].TimedEffects) == 0 {
+	if p.OffMap || parent.Request.Target == nil {
+		return nil
+	}
+	cid := parent.Request.Target.CharacterID
+	if len(r.session.CharacterInstances[cid].TimedEffects) == 0 && (rule.itemLink == "" || len(r.session.effectLinks[cid]) == 0) {
 		return nil
 	}
 	share, ok := r.linkedTarget(parent, rule)
@@ -240,7 +283,7 @@ func (r *actionExecution) prepareShare(p *actionProgress, rule *impactRule) erro
 
 func (a *compiledAction) shareCall(step string) (impactCall, bool) {
 	for _, c := range a.impacts {
-		if c.step == step && c.rule.link != "" {
+		if c.step == step && c.rule.shares() {
 			return c, true
 		}
 	}

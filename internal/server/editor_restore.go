@@ -514,7 +514,7 @@ func (ss *Session) applyEditor(e *editorEntry, actual []stateChange, now time.Ti
 		}
 		if copied["element"] || structure {
 			for _, v := range next.Elements {
-				if v.Interaction != nil && validateObjectInteraction(ss, v.Interaction) != nil {
+				if v.Interaction != nil && groundItem(v) == nil && validateObjectInteraction(ss, v.Interaction) != nil {
 					return nil, errEditConflict
 				}
 			}
