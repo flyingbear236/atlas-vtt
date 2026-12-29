@@ -13,25 +13,55 @@ import (
 const r1Guide = "ATLAS-ruleset-authoring-guide-v13-2026-12-27.md"
 
 func TestR1GuideImport(t *testing.T) {
-	doc := r1Read(t, r1Guide)
-	fences := regexp.MustCompile("(?ms)^```toml(-error)?[^\\r\\n]*\\r?\\n(.*?)^```").FindAllStringSubmatch(doc, -1)
+	lines := strings.Split(r1Read(t, r1Guide), "\n")
+	fixture := newDiceCommandFixture(t)
+	// Preserve the existing negative cases by diagnostic, even if another is added.
+	missing := map[string]bool{"expected boolean": true, "output.ok": true, "counts.hits.group": true}
 	valid, invalid := 0, 0
-	for _, f := range fences {
-		if f[1] == "-error" {
+	start := 0 // 1-based opening line, also the index of the first body line
+	for i, raw := range lines {
+		fence := strings.TrimSpace(raw)
+		if !strings.HasPrefix(fence, "```") {
+			continue
+		}
+		switch fence {
+		case "```toml", "```toml-error":
+			if start != 0 {
+				t.Errorf("%s:%d: unclosed block before line %d", r1Guide, start, i+1)
+			}
+			start = i + 1
+			continue
+		case "```":
+			if start == 0 {
+				t.Errorf("%s:%d: unexpected closing fence", r1Guide, i+1)
+				continue
+			}
+		default:
+			t.Errorf("%s:%d: unexpected fence %q", r1Guide, i+1, fence)
+			continue
+		}
+		line := start
+		start = 0
+		source := strings.Join(lines[line:i], "\n") + "\n"
+		negative := strings.TrimSpace(lines[line-1]) == "```toml-error"
+		block := valid + invalid
+		var want string
+		if negative {
 			invalid++
+			first, _, _ := strings.Cut(source, "\n")
+			if label, ok := strings.CutPrefix(first, "# "); ok {
+				want = strings.TrimSpace(label)
+				delete(missing, want)
+			}
 		} else {
 			valid++
 		}
-	}
-	if valid != 72 || invalid != 3 {
-		t.Fatalf("got %d valid examples and %d error examples, want 72 and 3", valid, invalid)
-	}
-	fixture := newDiceCommandFixture(t)
-	for i, f := range fences {
-		line := strings.Count(doc[:strings.Index(doc, f[0])], "\n") + 1
-		t.Run(fmt.Sprintf("block_%02d_line_%d", i, line), func(t *testing.T) {
-			files := map[string][]byte{"example.toml": []byte(f[2])}
-			if strings.HasPrefix(f[2], "# Нужен каталог appearance dlc") {
+		t.Run(fmt.Sprintf("block_%02d_line_%d", block, line), func(t *testing.T) {
+			if strings.TrimSpace(source) == "" {
+				t.Fatal("empty TOML block")
+			}
+			files := map[string][]byte{"example.toml": []byte(source)}
+			if strings.HasPrefix(source, "# Нужен каталог appearance dlc") {
 				packs, err := filepath.Glob("appearance dlc/atlas-appearance-*.json")
 				if err != nil || len(packs) == 0 {
 					t.Fatal("appearance packs unavailable", err)
@@ -45,9 +75,11 @@ func TestR1GuideImport(t *testing.T) {
 				}
 			}
 			_, err := importWorkingDND(t, fixture, files)
-			if f[1] == "-error" {
-				want := strings.TrimPrefix(strings.SplitN(f[2], "\n", 2)[0], "# ")
-				if err == nil || !strings.Contains(err.Error(), strings.TrimSpace(want)) {
+			if negative {
+				if want == "" {
+					t.Fatal("toml-error needs a first-line comment with the expected diagnostic")
+				}
+				if err == nil || !strings.Contains(err.Error(), want) {
 					t.Fatalf("expected %q, got %v", want, err)
 				}
 			} else if err != nil {
@@ -55,6 +87,16 @@ func TestR1GuideImport(t *testing.T) {
 			}
 		})
 	}
+	if start != 0 {
+		t.Errorf("%s:%d: unclosed TOML block", r1Guide, start)
+	}
+	if valid < 74 {
+		t.Errorf("%s: found %d valid examples, expected at least 74", r1Guide, valid)
+	}
+	for want := range missing {
+		t.Errorf("%s: missing toml-error example for %q", r1Guide, want)
+	}
+	t.Logf("%d positive and %d negative examples", valid, invalid)
 }
 
 func r1Example(t *testing.T, name string) string {
