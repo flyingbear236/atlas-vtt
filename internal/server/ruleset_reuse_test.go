@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pelletier/go-toml/v2"
 
 	defs "planar/internal/definition"
 	"planar/internal/dice"
@@ -849,39 +852,66 @@ func r1Import(t *testing.T, text string) RulesetSnapshot {
 	return rs
 }
 
+// Decode a private copy so editing a nested table cannot change the baseline.
+func r1FixtureRow(t *testing.T, fields *defs.RulesetFields, list, id string) (map[string]any, map[string]any) {
+	t.Helper()
+	if fields == nil {
+		t.Fatalf("missing definition for %s entry %q", list, id)
+	}
+	var body map[string]any
+	if err := toml.Unmarshal([]byte(fields.TOML()), &body); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := body[list].([]any)
+	for _, raw := range rows {
+		row, _ := raw.(map[string]any)
+		if row["id"] == id {
+			return body, row
+		}
+	}
+	t.Fatalf("missing %s entry %q", list, id)
+	return nil, nil
+}
+
 func TestWorkingDNDExtension(t *testing.T) {
 	f := newDiceCommandFixture(t)
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
+	originalSet := loadWorkingDND(t, f)
 	body := r1Read(t, workingDNDPath)
-	blade := body[strings.Index(body, "[object.shortsword]"):]
-	blade = blade[:strings.Index(blade, "\n[")]
-	blade = strings.NewReplacer("[object.shortsword]", "[object.rapier]", "Короткий меч", "Рапира", "1d6", "1d8", "1к6", "1к8").Replace(blade)
+	iska, sword := r1FixtureRow(t, originalSet.Characters["iska"], "inventory", "shortsword_one")
+	if sword["object"] != "object.shortsword" || sword["equipped"] != true {
+		t.Fatal("expected Iska's equipped shortsword", sword)
+	}
+	sword["object"] = "object.rapier"
+	iska["inventory"] = append(iska["inventory"].([]any),
+		map[string]any{"id": "rapier_spare", "object": "object.rapier", "equipped": false},
+		map[string]any{"id": "longsword_test", "object": "object.longsword", "equipped": true},
+		map[string]any{"id": "outsider", "object": "object.lookalike", "equipped": true})
+	equipped, err := rewriteMechanicSource(workingDNDPath, body, "character", "iska", sheetFields(t, iska))
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	// Extend the current set with three compatible definitions and a rapier.
 	// The common action and its candidate stay the same.
-	extra := body
-	for _, id := range []string{"test_blade_a", "test_blade_b", "test_blade_c"} {
-		extra += "\n" + strings.Replace(blade, "[object.rapier]", "[object."+id+"]", 1)
+	blade := originalSet.Registry.Objects["shortsword"]
+	asRapier := strings.NewReplacer("Короткий меч", "Рапира", "1d6", "1d8", "1к6", "1к8")
+	rapierTOML := asRapier.Replace(blade.TOML())
+	for _, id := range []string{"test_blade_a", "test_blade_b", "test_blade_c", "rapier"} {
+		equipped += "\n[object." + id + "]\n" + rapierTOML
 	}
-	extra += "\n" + blade
-	equipped := strings.Replace(extra, `{id="shortsword_one", object="object.shortsword", equipped=true},`,
-		`{id="shortsword_one", object="object.rapier", equipped=true},
-		 {id="rapier_spare", object="object.rapier", equipped=false},
-		 {id="longsword_test", object="object.longsword", equipped=true},
-		 {id="outsider", object="object.lookalike", equipped=true},`, 1)
-	lookalike := strings.Replace(blade, "[object.rapier]", "[object.lookalike]", 1)
-	lookalike = strings.ReplaceAll(lookalike, `actions = ["action.weapon_melee"]`, "")
-	for _, line := range strings.Split(lookalike, "\n") {
-		if strings.HasPrefix(line, "action_ui.") {
-			lookalike = strings.Replace(lookalike, line, "", 1)
-		}
-	}
-	equipped += "\n" + lookalike
+	lookalike := maps.Clone(blade.Values())
+	delete(lookalike, "actions")
+	delete(lookalike, "action_ui")
+	equipped += "\n[object.lookalike]\n" + asRapier.Replace(sheetFields(t, lookalike).TOML())
 	rs := loadWorkingDND(t, f, func(string) string { return equipped })
-	call := rs.actionPlans["weapon_melee"].steps[1].call
-	originalSet := loadWorkingDND(t, f)
+	inherited := rs.actionPlans["weapon_melee"].steps[1].call.candidates[0].inheritedObjects
+	if inherited["lookalike"] || !inherited["rapier"] {
+		t.Fatal("incorrect melee sources", inherited)
+	}
 	wantInherited := len(originalSet.actionPlans["weapon_melee"].steps[1].call.candidates[0].inheritedObjects) + 4
-	if got := len(call.candidates[0].inheritedObjects); got != wantInherited {
+	if got := len(inherited); got != wantInherited {
 		t.Fatalf("inherited types = %d, want %d", got, wantInherited)
 	}
 	o := observeWeapon(t, f, rs, workingWeaponCase(weaponCases[4]), true)
@@ -910,6 +940,9 @@ func TestWorkingDNDExtension(t *testing.T) {
 	narrow := loadWorkingDND(t, f, func(string) string {
 		return strings.Replace(equipped, "inherit_source=true", `objects=["object.longsword"]`, 1)
 	})
+	if objects := narrow.actionPlans["weapon_melee"].steps[1].call.candidates[0].objects; len(objects) != 1 || objects[0] != "longsword" {
+		t.Fatal("expected a longsword-only weapon_melee allowlist", objects)
+	}
 	r1Install(t, f, narrow, "iska", "skeleton")
 	if _, err := r1Prepare(f, "alice", workingWeaponRequest(weaponCases[4]), nil); err == nil || f.rng.next != 0 {
 		t.Fatal("explicit allowlist admitted rapier", err)
@@ -995,6 +1028,22 @@ func TestWorkingDNDInvalidCalls(t *testing.T) {
 	rs := loadWorkingDND(t, f)
 	name := filepath.Base(workingDNDPath)
 	src := r1Read(t, workingDNDPath)
+
+	// Redeclare position's distance alongside ambush, keeping the damage formula intact.
+	weapon, damage := r1FixtureRow(t, rs.Registry.Actions["weapon"].V04, "steps", "damage")
+	locals, _ := damage["locals"].(map[string]any)
+	if locals["ambush"] == nil || locals["distance"] != nil {
+		t.Fatal("unexpected action.weapon damage locals", locals)
+	}
+	locals["distance"] = map[string]any{"type": "number", "formula": "0"}
+	duplicate, err := rewriteMechanicSource(name, src, "action", "weapon", sheetFields(t, weapon))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rs.compileFiles(map[string]string{name: duplicate}, true); err == nil || !strings.Contains(err.Error(), `step "damage" locals.distance: duplicate local name`) {
+		t.Errorf("expected a duplicate distance local in damage, got %v", err)
+	}
+
 	for _, test := range []struct{ from, to, want string }{
 		{`ability = "str"`, `wrong_ability = "str"`, "source.ability"},
 		{`ability={type="number", formula="if(source.ability == 'str', stat.str.modifier, if(source.ability == 'dex', stat.dex.modifier, max(stat.str.modifier, stat.dex.modifier)))"}`, `ability={type="number", formula="local.ability"}`, "cyclic dependency"},
@@ -1003,7 +1052,6 @@ func TestWorkingDNDInvalidCalls(t *testing.T) {
 		{`formula="if(param.far, ' · далеко', '')"`, `formula="result.die"`, "not defined on every path"},
 		{`formula="if(param.far, ' · далеко', '')"`, `formula="local.note"`, "not defined on every path"},
 		{`formula="if(param.far, ' · далеко', '')"`, `formula="value"`, "unknown or unavailable"},
-		{`locals = {ambush=`, `locals = {distance={type="number",formula="0"}, ambush=`, "duplicate local name"},
 		{`next = "position"`, "locals = {exposed={type=\"number\",formula=\"target.stat.ac\"}}\nnext = \"position\"", "unavailable target"},
 		{`[[action.weapon.steps]]` + "\n" + `id = "done"` + "\n" + `kind = "finish"`, `[[action.weapon.steps]]` + "\n" + `id = "done"` + "\n" + `kind = "finish"` + "\n" + `locals = {missed={type="boolean",formula="local.sneak"}}`, "not defined on every path"},
 		{`params = {eligible="boolean", choose="boolean"}`, `params = {eligible="boolean",a="text",b="text",c="text",d="text",e="text",f="text",g="text",h="text"}`, "must declare"},
