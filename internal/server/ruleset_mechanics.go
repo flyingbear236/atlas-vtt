@@ -41,6 +41,7 @@ type rulesetMechanics struct {
 	eventOptions []rulesetEventView
 	generation   *generationPlan
 	effects      map[string]*compiledEffect
+	passages     map[string]*movementPassage
 	spendRolls   map[string]bool
 	objects      map[string]objectMechanics
 	actionLeaves map[string][]string
@@ -101,6 +102,16 @@ func (s *RulesetSnapshot) compileMechanics() error {
 	}
 	var executable []string
 	for id, def := range s.Registry.Effects {
+		if raw := def.Values()["movement_passage"]; raw != nil {
+			rule, err := parseMovementPassage(raw)
+			if err != nil {
+				return fmt.Errorf("effect.%s: %w", id, err)
+			}
+			if m.passages == nil {
+				m.passages = map[string]*movementPassage{}
+			}
+			m.passages[id] = rule
+		}
 		if raw := def.Values()["impact"]; raw != nil {
 			if err := s.compileEffectImpact(m.effects[id], raw); err != nil {
 				return fmt.Errorf("effect.%s.impact: %w", id, err)

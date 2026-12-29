@@ -105,8 +105,13 @@ type ObstaclePatch struct {
 }
 
 type CompiledObstaclePresets struct {
-	Values   map[string]ObstaclePreset `json:"-"`
-	Movement string                    `json:"-"`
+	Values            map[string]ObstaclePreset `json:"-"`
+	Movement          string                    `json:"-"`
+	IndividualPassage bool                      `json:"-"`
+}
+
+func (p *CompiledObstaclePresets) HasIndividualPassage() bool {
+	return p != nil && p.IndividualPassage
 }
 
 func (p *CompiledObstaclePresets) MovementSignature() string {

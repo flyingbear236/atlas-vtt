@@ -511,7 +511,7 @@ func (scene *Scene) findNPCPathWithin(ss *Session, floorID string, from, to geom
 	return scene.searchNPCPath(ss, floorID, from, to, boundary, nil)
 }
 
-func (scene *Scene) searchNPCPath(ss *Session, floorID string, from, to geom.ScenePoint, boundary *SceneRegion, pref *npcPreference) ([]geom.ScenePoint, error) {
+func (scene *Scene) searchNPCPath(ss *Session, floorID string, from, to geom.ScenePoint, boundary *SceneRegion, pref *npcPreference, profile ...passageRules) ([]geom.ScenePoint, error) {
 	scene.npcWork.Searches++
 	started := time.Now()
 	defer func() {
@@ -529,18 +529,26 @@ func (scene *Scene) searchNPCPath(ss *Session, floorID string, from, to geom.Sce
 		return nil, fmt.Errorf("цель NPC вне проходимой области")
 	}
 	limits := tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}
+	if len(profile) > 0 {
+		limits.passage = profile[0]
+	}
+	individual := len(limits.passage) != 0
 	if scene.movementAllowed(floorID, from, to, limits) {
 		scene.npcWork.Direct++
 		return []geom.ScenePoint{to}, nil
 	}
 	npcGeometry(ss, scene, floorID)
 	regions := scene.npcFloors[floorID].regions()
-	if regions.locate(from).separate(regions.locate(to)) {
+	if !individual && regions.locate(from).separate(regions.locate(to)) {
 		scene.npcWork.RegionRejects++
 		scene.npcWork.Blocked++
 		return nil, fmt.Errorf("цель NPC в изолированной области")
 	}
 	graph := scene.npcNavigation(ss, floorID)
+	allows := func(a, b geom.ScenePoint) bool {
+		return scene.obstaclesAllowMovement(limits.presets, floorID, a, b, limits.passage) &&
+			canMoveTokenThroughAreas(scene, floorID, a, b)
+	}
 	if pref != nil {
 		pref.init(scene, graph, to, started.Unix())
 	}
@@ -608,12 +616,12 @@ func (scene *Scene) searchNPCPath(ss *Session, floorID string, from, to geom.Sce
 							break
 						}
 						scene.npcWork.EdgeChecks++
-						if scene.npcCanWalk(floorID, limits.presets, at, path[j]) {
+						if allows(at, path[j]) {
 							break
 						}
 						j--
 					}
-					if pref != nil && !pref.splitTried && j > i {
+					if !individual && pref != nil && !pref.splitTried && j > i {
 						if turn, ok := pref.split(scene, floorID, limits.presets, initialChecks, at, path[i:j+1]); ok {
 							out = append(out, turn)
 						}
@@ -684,11 +692,11 @@ func (scene *Scene) searchNPCPath(ss *Session, floorID string, from, to geom.Sce
 					}
 				}
 				var allowed bool
-				if v.id < start && i < start {
+				if !individual && v.id < start && i < start {
 					allowed = graph.link(scene, floorID, v.id, i)
 				} else {
 					scene.npcWork.EdgeChecks++
-					allowed = scene.npcCanWalk(floorID, limits.presets, p, q)
+					allowed = allows(p, q)
 				}
 				if !allowed {
 					continue

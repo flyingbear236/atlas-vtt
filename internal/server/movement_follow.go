@@ -176,8 +176,8 @@ type followerMoves struct {
 
 // Use the linked-effect index, visiting only dependents of the moving tokens.
 // The full group translates by the same vector, leaving its offsets intact.
-func (ss *Session) followerPaths(scene *Scene, from Token, to geom.ScenePoint, limits tokenMovementLimits, at time.Time, placement bool) ([]auraPath, error) {
-	return ss.linkedPaths(scene, from, to, limits, at, placement, "")
+func (ss *Session) followerPaths(scene *Scene, from Token, to geom.ScenePoint, at time.Time, placement bool) ([]auraPath, error) {
+	return ss.linkedPaths(scene, from, to, at, placement, "")
 }
 
 func (ss *Session) translatedFollowers(scene *Scene, from Token, to geom.ScenePoint, at time.Time, areaID string) ([]auraPath, map[string]bool, error) {
@@ -221,15 +221,16 @@ func (ss *Session) translatedFollowers(scene *Scene, from Token, to geom.ScenePo
 	return paths, members, nil
 }
 
-func (ss *Session) linkedPaths(scene *Scene, from Token, to geom.ScenePoint, limits tokenMovementLimits, at time.Time, placement bool, areaID string) ([]auraPath, error) {
+func (ss *Session) linkedPaths(scene *Scene, from Token, to geom.ScenePoint, at time.Time, placement bool, areaID string) ([]auraPath, error) {
 	paths, members, err := ss.translatedFollowers(scene, from, to, at, areaID)
 	if err != nil {
 		return nil, err
 	}
 	for _, path := range paths {
 		p, q := auraPoint(path.From), auraPoint(path.To)
-		if !scene.placementAllowed(path.To.FloorID, q, tokenMovementLimits{presets: limits.presets}) ||
-			!placement && !scene.movementAllowed(path.From.FloorID, p, q, tokenMovementLimits{presets: limits.presets}) {
+		followerLimits := ss.movementLimits(path.From, "follow")
+		if !scene.placementAllowed(path.To.FloorID, q, followerLimits) ||
+			!placement && !scene.movementAllowed(path.From.FloorID, p, q, followerLimits) {
 			return nil, errLinkRoute
 		}
 		if err := ss.checkMovementLinks(scene, path.From, q, "follow", at); err != nil {

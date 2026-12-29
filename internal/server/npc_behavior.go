@@ -206,7 +206,7 @@ func (s *Server) seedNPCPlace(ss *Session, scene *Scene, floor string, places *n
 		point := s.npcPoint(box)
 		radius := min(max(.01, p.Speed), min(box.Right-box.Left, box.Bottom-box.Top)/12)
 		if npcDistance(auraPoint(t), point) < radius || !CanOccupyTokenPoint(scene, floor, point) ||
-			!scene.movementAllowed(floor, auraPoint(t), point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
+			!scene.movementAllowed(floor, auraPoint(t), point, ss.movementLimits(t, "move")) {
 			continue
 		}
 		bounds := SceneRegion{Left: point.X - radius, Right: point.X + radius, Top: point.Y - radius, Bottom: point.Y + radius}
@@ -358,7 +358,11 @@ func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings, da
 	npcGeometry(ss, scene, t.FloorID)
 	regions := scene.npcFloors[t.FloorID].regions()
 	from := auraPoint(t)
+	limits := ss.movementLimits(t, "move")
 	origin := regions.locate(from)
+	if len(limits.passage) != 0 {
+		origin = npcRegion{uncertain: true}
+	}
 	directOnly := false
 	for attempt := 0; attempt < 3; attempt++ {
 		zone := npcZone{Bounds: npcLocalRegion(t, p.Speed)}
@@ -395,13 +399,13 @@ func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings, da
 		var path []geom.ScenePoint
 		pref := npcPreference{actor: t.ID}
 		if directOnly {
-			if !danger.allows(from, goal.Point) || !scene.movementAllowed(t.FloorID, from, goal.Point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
+			if !danger.allows(from, goal.Point) || !scene.movementAllowed(t.FloorID, from, goal.Point, limits) {
 				continue
 			}
 			path = []geom.ScenePoint{goal.Point}
 		} else {
 			var err error
-			path, err = scene.searchNPCPath(ss, t.FloorID, from, goal.Point, boundary, &pref)
+			path, err = scene.searchNPCPath(ss, t.FloorID, from, goal.Point, boundary, &pref, limits.passage)
 			if err != nil {
 				reason = err.Error()
 				// One exhausted search is enough work for this decision.
@@ -440,7 +444,7 @@ func (s *Server) chooseNPC(ss *Session, scene *Scene, t Token, p npcSettings, da
 			point := s.npcPoint(box)
 			travel := npcStepDuration(npcDistance(goal.Point, point), scene.npcBaseSpeed(goal.Speed)).Milliseconds()
 			if travel > 0 && travel < goal.WaitMS && zone.allows(goal.Point, point) && territory.allows(goal.Point, point) && danger.allows(goal.Point, point) &&
-				scene.movementAllowed(t.FloorID, goal.Point, point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
+				scene.movementAllowed(t.FloorID, goal.Point, point, limits) {
 				next := goal
 				next.Point = point
 				next.WaitMS -= travel

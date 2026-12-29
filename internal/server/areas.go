@@ -1327,7 +1327,7 @@ type effectClockBatch struct {
 	impactEvents          []batchImpactEvent
 	impactAfter           map[string]CharacterInstance
 	movementStart         float64
-	movementLinkStop      error
+	movementStop          error
 	followers             followerMoves
 	realtimeCheck         *auraEvent
 	auraWrites            map[*auraBinding]int

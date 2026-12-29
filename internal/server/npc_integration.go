@@ -745,9 +745,10 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 			editedFloor := target == scene && observed && floor.GeometryRevision != previous.GeometryRevision
 			if geometryChanged && editedFloor && previous.Obstacles != floor.Obstacles && r.index >= 0 && t.FloorID == r.floor {
 				at := auraPoint(t)
+				limits := ss.movementLimits(t, "move")
 				valid := func(path []geom.ScenePoint) bool {
 					for _, p := range path {
-						if !target.movementAllowed(r.floor, at, p, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
+						if !target.movementAllowed(r.floor, at, p, limits) {
 							return false
 						}
 						at = p
@@ -755,7 +756,7 @@ func (s *Server) beforeNPCCommand(ss *Session, p *peer, c Command, now time.Time
 					return true
 				}
 				// An opened door may make the remaining detour unnecessary.
-				shortcut := len(r.path) > 1 && target.movementAllowed(r.floor, at, r.destination.Point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan})
+				shortcut := len(r.path) > 1 && target.movementAllowed(r.floor, at, r.destination.Point, limits)
 				if !shortcut && valid(r.path) && valid(r.nextPath) {
 					r.geometry = key
 					geometryChanged = false
@@ -1028,6 +1029,9 @@ func npcTimingChanged(r *npcRoute, t Token) bool {
 	}
 	if step.phase != "move" {
 		return false
+	}
+	if !slices.Equal(step.passage, r.ss.movementPassages(t.CharacterInstanceID, "move")) {
+		return true
 	}
 	speed, err := npcWalkingSpeed(r, t, step.local)
 	return err != nil || speed != step.speed

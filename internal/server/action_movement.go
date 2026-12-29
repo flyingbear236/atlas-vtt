@@ -152,7 +152,7 @@ func (r *actionExecution) planActionMovement(sceneID string, member *Member, req
 	}
 	from := auraPoint(old)
 	var requested geom.ScenePoint
-	limits := tokenMovementLimits{presets: r.session.Ruleset.obstaclePlan}
+	limits := r.session.movementLimits(old, rule.kind)
 	if rule.selectsDestination() {
 		if req.Point == nil || req.Point.FloorID != actor.FloorID || !maptools.ValidMapPoint(req.Point.ScenePoint) {
 			return nil, errRuleMovement
@@ -191,7 +191,7 @@ func (r *actionExecution) planActionMovement(sceneID string, member *Member, req
 	if rule.area != "" {
 		areaID = req.AreaID
 	}
-	followers, err := r.session.linkedPaths(scene, old, to, limits, req.at, rule.kind == "place", areaID)
+	followers, err := r.session.linkedPaths(scene, old, to, req.at, rule.kind == "place", areaID)
 	if err != nil {
 		return nil, err
 	}
@@ -284,6 +284,13 @@ func (m *combatManeuver) movementPayer(from Token) string {
 	return from.CharacterInstanceID
 }
 
+func (m *combatManeuver) movementReason() string {
+	if m.Cause != nil {
+		return m.Cause.Kind
+	}
+	return ""
+}
+
 func (b *effectClockBatch) ruleMovementPrice(scene *Scene, path auraPath, payer, resource string) (*big.Rat, int64, error) {
 	if payer == "" {
 		return new(big.Rat), 0, nil
@@ -325,8 +332,7 @@ func (m *actionCommit) applyMovement(ss *Session) error {
 				return err
 			}
 		}
-		limits := tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}
-		followers, err := ss.linkedPaths(scene, move.path.From, auraPoint(next), limits, now, true, move.cause.AreaID)
+		followers, err := ss.linkedPaths(scene, move.path.From, auraPoint(next), now, true, move.cause.AreaID)
 		if err != nil {
 			return err
 		}

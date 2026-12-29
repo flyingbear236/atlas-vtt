@@ -25,6 +25,7 @@ type obstacleIndex struct {
 	nodes    []obstacleIndexNode
 	version  uint64
 	movement map[obstacleEdge]movementRule
+	passages map[obstacleEdge][]passageObstacle
 	wire     [][]float64
 }
 
@@ -93,13 +94,17 @@ func (scene *Scene) obstacleIndex(floor board.Floor, presets *board.CompiledObst
 		if cached.presets == presets {
 			return cached.index
 		}
-		if cached.presets.MovementSignature() == presets.MovementSignature() {
+		if cached.presets.HasIndividualPassage() == presets.HasIndividualPassage() &&
+			cached.presets.MovementSignature() == presets.MovementSignature() {
 			cached.presets = presets
 			runtime.preparedObstacles[floor.ID] = cached
 			return cached.index
 		}
 	}
 	index := obstacleIndex{movement: map[obstacleEdge]movementRule{}}
+	if presets.HasIndividualPassage() {
+		index.passages = map[obstacleEdge][]passageObstacle{}
+	}
 	for _, key := range defs.SortedIDs(floor.Obstacles.Segments) {
 		segment := floor.Obstacles.Segments[key]
 		p := segment.Properties(presets)
@@ -114,6 +119,12 @@ func (scene *Scene) obstacleIndex(floor board.Floor, presets *board.CompiledObst
 			side = -side
 		}
 		e := obstacleEdge{a.X, a.Y, b.X, b.Y}
+		if index.passages != nil {
+			entry := passageObstacle{kind: segment.Kind, preset: segment.PresetID, side: side}
+			if !slices.Contains(index.passages[e], entry) {
+				index.passages[e] = append(index.passages[e], entry)
+			}
+		}
 		rule, exists := index.movement[e]
 		if !exists {
 			index.edges = append(index.edges, e)
@@ -165,7 +176,11 @@ func (ix *obstacleIndex) allowsRay(e obstacleEdge, from geom.ScenePoint) bool {
 }
 
 func (ix obstacleIndex) blocks(from, to geom.ScenePoint) bool {
-	return len(ix.nodes) > 0 && ix.query(len(ix.nodes)-1, segmentBounds(from, to), from, to)
+	return ix.blocksMovement(from, to, nil)
+}
+
+func (ix obstacleIndex) blocksMovement(from, to geom.ScenePoint, passage passageRules) bool {
+	return len(ix.nodes) > 0 && ix.query(len(ix.nodes)-1, segmentBounds(from, to), from, to, passage)
 }
 
 func (ix obstacleIndex) containsPoint(point geom.ScenePoint) bool {
@@ -189,17 +204,24 @@ func (ix obstacleIndex) queryPoint(i int, point geom.ScenePoint) bool {
 	return false
 }
 
-func (ix obstacleIndex) query(i int, bounds geom.AABB, from, to geom.ScenePoint) bool {
+func (ix obstacleIndex) query(i int, bounds geom.AABB, from, to geom.ScenePoint, passage passageRules) bool {
 	node := ix.nodes[i]
 	if !node.bounds.Intersects(bounds) {
 		return false
 	}
 	if node.end-node.first > 8 {
-		return ix.query(node.left, bounds, from, to) || ix.query(node.right, bounds, from, to)
+		return ix.query(node.left, bounds, from, to, passage) || ix.query(node.right, bounds, from, to, passage)
 	}
 	for _, edge := range ix.edges[node.first:node.end] {
 		if edge.bounds().Intersects(bounds) && edge.blocks(from, to) && ix.allowsRay(edge, from) {
-			return true
+			if len(passage) == 0 || len(ix.passages[edge]) == 0 {
+				return true
+			}
+			for _, obstacle := range ix.passages[edge] {
+				if appliesOnSide(obstacle.side, edge, from) && !passage.allows(obstacle) {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -233,14 +255,29 @@ func obstacleDeterminant(x, y, dx, dy float64) float64 {
 }
 
 func (scene *Scene) obstaclesAllowMove(presets *board.CompiledObstaclePresets, floorID string, from, to geom.ScenePoint) bool {
+	return scene.obstaclesAllowMovement(presets, floorID, from, to, nil)
+}
+
+func (scene *Scene) obstaclesAllowMovement(presets *board.CompiledObstaclePresets, floorID string, from, to geom.ScenePoint, passage passageRules) bool {
+	return scene.obstacleMovementIssue(presets, floorID, from, to, passage) == ""
+}
+
+func (scene *Scene) obstacleMovementIssue(presets *board.CompiledObstaclePresets, floorID string, from, to geom.ScenePoint, passage passageRules) string {
 	if !scene.ObstacleSettings.Collisions {
-		return true
+		return ""
 	}
 	floor, ok := scene.Floors[floorID]
 	if !ok || math.IsNaN(from.X+from.Y+to.X+to.Y) {
-		return false
+		return movementBlockedIssue
 	}
-	return !scene.obstacleIndex(floor, presets).blocks(from, to)
+	index := scene.obstacleIndex(floor, presets)
+	if index.blocksMovement(from, to, passage) {
+		return movementBlockedIssue
+	}
+	if len(passage) != 0 && from != to && index.containsPoint(to) {
+		return movementPlacementIssue
+	}
+	return ""
 }
 
 type obstacleProjection struct {

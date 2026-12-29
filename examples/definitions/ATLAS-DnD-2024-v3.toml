@@ -3499,6 +3499,23 @@ stat.dex.base = 14
 stat.speed.base = 40
 actions = ["action.common", "action.abilities", "action.saves", "action.shadow_touch"]
 
+[effect.incorporeal_passage]
+name = "Бестелесный проход"
+description = "Призрак может пройти через стену, если заканчивает движение в свободной точке. Если место оказалось внутри преграды, ГМ решает последствия и размещает токен вручную."
+application = ["character"]
+movement_passage = {kinds=["wall"], reasons=["move"]}
+
+[preset.ghost]
+name = "Призрак"
+description = "Игровая адаптация для проверки прохода сквозь стены. Среда влияет на цену по правилам сцены. ГМ решает последствия попытки закончить движение внутри преграды."
+kind = "monster"
+folder = "D&D 2024/Нежить"
+stat.hits.base = 45
+stat.ac_override.base = 11
+stat.speed.base = 40
+effects = ["effect.incorporeal_passage"]
+actions = ["action.common", "action.abilities", "action.saves"]
+
 [preset.shadow_dragon]
 name = "Теневой дракон"
 description = "Теневое дыхание поражает участников конуса. Если от дыхания погиб гуманоид, ГМ решает, ставить ли из бестиария Тень."

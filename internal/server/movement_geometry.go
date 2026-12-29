@@ -51,12 +51,22 @@ func CanMoveTokenSegment(scene *Scene, floorID string, from, to geom.ScenePoint)
 
 type tokenMovementLimits struct {
 	presets                      *board.CompiledObstaclePresets
+	passage                      passageRules
 	ignoreAreas, ignoreObstacles bool
 }
 
 func (scene *Scene) movementAllowed(floorID string, from, to geom.ScenePoint, limits tokenMovementLimits) bool {
-	return (limits.ignoreAreas || canMoveTokenThroughAreas(scene, floorID, from, to)) &&
-		(limits.ignoreObstacles || scene.obstaclesAllowMove(limits.presets, floorID, from, to))
+	return scene.movementIssue(floorID, from, to, limits) == ""
+}
+
+func (scene *Scene) movementIssue(floorID string, from, to geom.ScenePoint, limits tokenMovementLimits) string {
+	if !limits.ignoreAreas && !canMoveTokenThroughAreas(scene, floorID, from, to) {
+		return movementBlockedIssue
+	}
+	if limits.ignoreObstacles {
+		return ""
+	}
+	return scene.obstacleMovementIssue(limits.presets, floorID, from, to, limits.passage)
 }
 
 func (scene *Scene) placementAllowed(floorID string, point geom.ScenePoint, limits tokenMovementLimits) bool {

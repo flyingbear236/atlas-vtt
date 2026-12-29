@@ -71,6 +71,23 @@ test('a wall bypass in combat still checks the cost and floor geometry',()=>{
  assert.equal(movementStatus(state,drag,snapshot,'f').allowed,false);
 });
 
+test('individual passage asks the server about the wall and keeps the reason for an invalid endpoint',()=>{
+ const {state,snapshot,drag}=fixture();
+ state.obstacles={floorId:'f',edges:[[15,0,15,50]]};
+ state.characterDisplays={hero:{movementPassage:true}};
+ const plan=movementCrossingPlan(state,drag);
+ assert.equal(plan.reusable,false);
+ assert.match(movementStatus(state,drag,snapshot,'f').reason,/Расчёт/);
+ assert.equal(acceptMovementCrossingPreview(state,drag,{key:plan.key,generation:0},{result:{cost:5000}}),true);
+ assert.equal(movementStatus(state,drag,snapshot,'f').allowed,true);
+ drag.x=15;
+ const reason='Нельзя остановиться в выбранной точке. Выберите свободное место';
+ assert.equal(acceptMovementCrossingPreview(state,drag,{key:movementPreviewKey(drag),generation:0},{reason}),true);
+ assert.equal(movementStatus(state,drag,snapshot,'f').reason,reason);
+ delete state.characterDisplays.hero;
+ assert.equal(movementStatus(state,drag,snapshot,'f').reason,'Путь перекрыт');
+});
+
 test('paid turn combines effective rate with distance, stationary rotation does not consume single segment',()=>{
  const {state,snapshot,drag}=fixture();state.initiative.turnCost={enabled:true,percent:1};
  snapshot.effective.statValues={'stat.movement.turn_cost_percent':2};drag.angle=90;

@@ -72,7 +72,7 @@ func (s *Server) finishDiagnosticOperation(ss *Session, p *peer, c Command, d *d
 	switch {
 	case receipt.Seq == c.Seq && receipt.Error != "":
 		outcome = "rejected"
-		if receipt.Error != movementBlockedIssue && receipt.Error != previewContextChangedIssue {
+		if !isMovementGeometryIssue(receipt.Error) && receipt.Error != previewContextChangedIssue {
 			level = slog.LevelWarn
 		}
 	case d.seq == c.Seq && receipt.Seq == c.Seq:
@@ -323,7 +323,7 @@ func (s *Server) diagnosticOutgoing(p *peer, v any) {
 			level := slog.LevelDebug
 			if issue != "" {
 				level = slog.LevelWarn
-				if issue == movementBlockedIssue || issue == previewContextChangedIssue {
+				if isMovementGeometryIssue(issue) || issue == previewContextChangedIssue {
 					level = slog.LevelInfo
 				}
 			}

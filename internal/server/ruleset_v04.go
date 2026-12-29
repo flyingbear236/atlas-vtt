@@ -332,6 +332,20 @@ func (s RulesetSnapshot) validateV04Effect(f map[string]any) error {
 	if f["area_defaults"] != nil && !seen["area"] {
 		return fmt.Errorf("area_defaults requires application area")
 	}
+	if raw, exists := f["movement_passage"]; exists {
+		rule, err := parseMovementPassage(raw)
+		if err != nil {
+			return err
+		}
+		for _, preset := range rule.presets {
+			if s.ObstaclePresets[preset] == nil {
+				return fmt.Errorf("unknown movement_passage obstacle preset %q", preset)
+			}
+		}
+		if seen["equipment"] || seen["area"] || f["when"] != nil || f["kind"] == "periodic" || f["scope"] == "source" {
+			return fmt.Errorf("movement_passage requires a character or action effect; put conditions on the grant")
+		}
+	}
 	if raw, exists := f["movement_link"]; exists {
 		link, err := parseMovementLink(raw)
 		if err != nil {
@@ -401,9 +415,6 @@ func (s RulesetSnapshot) validateV04Effect(f map[string]any) error {
 			return fmt.Errorf("unknown effect kind")
 		}
 	}
-	if _, err := rulesource.String(f, "formula", true); err != nil {
-		return err
-	}
 	if err := rulesetExpression(f, "when"); err != nil {
 		return err
 	}
@@ -416,6 +427,12 @@ func (s RulesetSnapshot) validateV04Effect(f map[string]any) error {
 		if raw, exists := f[option.key]; exists && raw != option.a && raw != option.b {
 			return fmt.Errorf("%s must be %q or %q", option.key, option.a, option.b)
 		}
+	}
+	if f["movement_passage"] != nil && f["target"] == nil && f["formula"] == nil {
+		return nil
+	}
+	if _, err := rulesource.String(f, "formula", true); err != nil {
+		return err
 	}
 	targets, err := rulesource.Strings(f["target"], "target", true)
 	if err != nil {

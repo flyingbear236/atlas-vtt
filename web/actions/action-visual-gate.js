@@ -151,7 +151,7 @@ export function visualCombatStatus(display){
 export function movementDisplay(prior,display){
  if(!prior||!display)return display;
  const {movementBlocked,...visible}=prior;
- return {...visible,combatStatus:display.combatStatus,movementLinked:display.movementLinked,visualCombatStatus:visualCombatStatus(prior)??null};
+ return {...visible,combatStatus:display.combatStatus,movementLinked:display.movementLinked,movementPassage:display.movementPassage,visualCombatStatus:visualCombatStatus(prior)??null};
 }
 export function receiveCharacterDisplay(getState, sequences, gate, msg, onAuthoritative, onPresented){
  const state=getState();if(!state||msg.sceneId!==state.scene?.id)return;
@@ -168,7 +168,7 @@ export function receiveCharacterDisplay(getState, sequences, gate, msg, onAuthor
   const current=getState();if(current?.scene?.id!==msg.sceneId||sequences.get(id)!==sequence||sequence.applied>=seq)return;
   sequence.applied=seq;current.characterDisplays||={};
   const authoritative=current.characterDisplays[id];
-  current.characterDisplays[id]={...msg.display,combatStatus:authoritative?.combatStatus,movementBlocked:authoritative?.movementBlocked,movementLinked:authoritative?.movementLinked,visualCombatStatus:msg.display?.combatStatus??null};
+  current.characterDisplays[id]={...msg.display,combatStatus:authoritative?.combatStatus,movementBlocked:authoritative?.movementBlocked,movementLinked:authoritative?.movementLinked,movementPassage:authoritative?.movementPassage,visualCombatStatus:msg.display?.combatStatus??null};
   onPresented();
  };
  if(!gate.defer(msg.executionId,apply))apply();

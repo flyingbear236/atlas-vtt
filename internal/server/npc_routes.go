@@ -55,6 +55,7 @@ type npcRouteStep struct {
 	contacts   []auraEvent
 	speed      float64
 	local      []EffectGrant
+	passage    passageRules
 }
 
 func (step npcRouteStep) pose(at time.Time) Token {
@@ -329,7 +330,8 @@ func (s *Server) queueNPC(scene *Scene, id string, goal npcDestination) error {
 	goal = copyNPCDestination(goal)
 	order.Next = &goal
 	scene.NPCOrders[id] = order
-	r.nextPath, _ = scene.findNPCPathWithin(r.ss, r.floor, order.Goal.Point, goal.Point, scene.npcBoundary(scene.Tokens[id]))
+	t := scene.Tokens[id]
+	r.nextPath, _ = scene.searchNPCPath(r.ss, r.floor, order.Goal.Point, goal.Point, scene.npcBoundary(t), nil, r.ss.movementPassages(t.CharacterInstanceID, "move"))
 	s.refreshNPCNextStep(r, r.step.start)
 	s.changeNPCPlan(r)
 	s.dirty = true
@@ -451,6 +453,7 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 		r.nextPath = nil
 		var err error
 		boundary := scene.npcBoundary(t)
+		limits := ss.movementLimits(t, "move")
 		var danger npcDanger
 		autonomous := order.Activity == "visit" || order.Activity == "wander"
 		if autonomous {
@@ -467,7 +470,7 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 			r.path = nil
 			if from != goal && scene.npcDanger(t, at).allows(from, goal) &&
 				(boundary == nil || npcContains(*boundary, from) && npcContains(*boundary, goal) && scene.npcTerritory(t.ID).allows(from, goal)) &&
-				scene.movementAllowed(t.FloorID, from, goal, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
+				scene.movementAllowed(t.FloorID, from, goal, limits) {
 				r.path = []geom.ScenePoint{goal}
 			} else if from != goal {
 				order.Goal.Point = from
@@ -481,7 +484,7 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 			if autonomous {
 				pref = &npcPreference{actor: t.ID}
 			}
-			r.path, err = scene.searchNPCPath(ss, t.FloorID, auraPoint(t), order.Goal.Point, boundary, pref)
+			r.path, err = scene.searchNPCPath(ss, t.FloorID, auraPoint(t), order.Goal.Point, boundary, pref, limits.passage)
 			if err == nil && autonomous {
 				var safe bool
 				r.path, safe = scene.npcSafeTrajectory(ss, t, order.Goal.Speed, boundary, r.path, danger)
@@ -501,7 +504,7 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 		if order.Next != nil {
 			if order.Activity != "" {
 				if danger.allows(order.Goal.Point, order.Next.Point) && scene.npcTerritory(t.ID).allows(order.Goal.Point, order.Next.Point) && (boundary == nil || npcContains(*boundary, order.Next.Point)) &&
-					scene.movementAllowed(t.FloorID, order.Goal.Point, order.Next.Point, tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}) {
+					scene.movementAllowed(t.FloorID, order.Goal.Point, order.Next.Point, limits) {
 					r.nextPath = []geom.ScenePoint{order.Next.Point}
 				} else {
 					order.Next = nil
@@ -510,7 +513,7 @@ func (s *Server) planNPC(r *npcRoute, at time.Time, repath bool) {
 					s.markTokenPose(ss, scene, t.ID)
 				}
 			} else {
-				r.nextPath, _ = scene.findNPCPathWithin(ss, t.FloorID, order.Goal.Point, order.Next.Point, boundary)
+				r.nextPath, _ = scene.searchNPCPath(ss, t.FloorID, order.Goal.Point, order.Next.Point, boundary, nil, limits.passage)
 			}
 		}
 	}

@@ -343,7 +343,7 @@ func TestFollowingLinkSharedAreaEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	gm := dndPeer(ss, scene, "gm", holder.ID)
-	paths, err := ss.followerPaths(scene, holder, geom.ScenePoint{X: 56, Y: 50}, tokenMovementLimits{}, time.Now(), false)
+	paths, err := ss.followerPaths(scene, holder, geom.ScenePoint{X: 56, Y: 50}, time.Now(), false)
 	if err != nil {
 		t.Fatal(err)
 	}

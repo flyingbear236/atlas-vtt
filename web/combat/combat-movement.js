@@ -1,5 +1,5 @@
 import {obstacleIntersections} from '../map/obstacle-collision.js';
-import {canMoveTokenSegment} from '../map/movement-geometry.js';
+import {canMoveTokenSegment,tokenPathHitsObstacle} from '../map/movement-geometry.js';
 import {settingsOf,METERS_PER_UNIT} from '../map/map-tools.js';
 
 export function movementLimited(state){const v=state?.initiative;return !!(v?.inCombat&&v.movementResource&&!v.movementPolicy?.disabled);}
@@ -30,6 +30,7 @@ export function turnCharge(maximum,from,to,percent){
 export function movementContext(state,token){const v=state.initiative;return {turn:v.movementTurn||v.turnId,resource:v.movementResource||'',from:{x:token.x,y:token.y},fromAngle:token.lookAngle||0,geometryRevision:state.floors?.[token.floorId]?.geometryRevision||0,scale:settingsOf(state).calibration?.metersPerUnit||0,...(Number.isSafeInteger(state.registryRevision)?{registryRevision:state.registryRevision}:{})};}
 export function movementContextValid(state,drag,floorId){const token=state?.tokens?.[drag.id],m=drag.combat,v=state?.initiative;return !!(v?.inCombat&&!v.maneuver&&token&&m&&drag.sceneId===state.scene?.id&&token.floorId===drag.floorId&&floorId===drag.floorId&&token.x===m.from.x&&token.y===m.from.y&&(!paidTurn(state)||(token.lookAngle||0)===(m.fromAngle||0))&&(v.movementTurn||v.turnId)===m.turn&&(v.movementResource||'')===m.resource&&(state.floors?.[drag.floorId]?.geometryRevision||0)===m.geometryRevision&&(settingsOf(state).calibration?.metersPerUnit||0)===m.scale&&(m.registryRevision===undefined||m.registryRevision===state.registryRevision));}
 export function movementPreviewKey(drag){return JSON.stringify([drag.id,drag.floorId,drag.combat?.turn,drag.combat?.geometryRevision,drag.combat?.registryRevision,drag.x,drag.y,drag.angle,!!drag.ignoreObstacles]);}
+export function hasMovementPassage(state,token){return !!state?.characterDisplays?.[token?.characterInstanceId]?.movementPassage;}
 // A complete guide is the only permission to skip an authoritative preview.
 // Clipped area contours can depend on hidden geometry: use the disk as a
 // broad-phase bound, then defer ambiguous intersections to the server.
@@ -39,6 +40,7 @@ export function movementCrossingPlan(state,drag){
  const exact=()=>({needed:true,reusable:false,key:movementPreviewKey(drag)});
  const character=state.tokens?.[drag.id]?.characterInstanceId;
  if(character&&state.characterDisplays?.[character]?.movementLinked)return exact();
+ if(!drag.ignoreObstacles&&hasMovementPassage(state,state.tokens?.[drag.id])&&tokenPathHitsObstacle(state,drag.floorId,from,to))return exact();
  const walls=state.movementWalls,areas=state.movementAreas;
  const covered=guide=>guide?.complete===true&&(!guide.region||[from,to].every(p=>p.x>=guide.region.left&&p.x<=guide.region.right&&p.y>=guide.region.top&&p.y<=guide.region.bottom));
  if((!drag.ignoreObstacles&&!covered(walls))||!covered(areas))return exact();
@@ -99,7 +101,7 @@ export function movementStatus(state,drag,snapshot,floorId){
  else if(!v.movementPolicy?.allowOutsideTurn&&v.active!==token.id||metered&&!v.movementReady?.includes(token.id))reason='Сейчас не ваш ход';
  else if(limited&&moved&&v.movementPolicy?.singleSegment&&v.movementUsed?.includes(token.id))reason='Перемещение уже использовано';
  else if(metered&&remaining===null)reason='Загрузка ресурса';
- else if(moved&&!canMoveTokenSegment(state,drag.floorId,m.from,to,{ignoreObstacles:drag.ignoreObstacles}))reason='Путь перекрыт';
+ else if(moved&&!canMoveTokenSegment(state,drag.floorId,m.from,to,{ignoreObstacles:drag.ignoreObstacles||hasMovementPassage(state,token)}))reason='Путь перекрыт';
  else if(plan.needed&&!preview)reason='Расчёт пространственных эффектов';
  else if(exact?.reason)reason=exact.reason;
  else if(cost===null)reason='Недопустимая стоимость манёвра';

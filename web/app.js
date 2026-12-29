@@ -41,11 +41,11 @@ import {editableAsset,assetShortcut,updateAssetArea,finishAssetArea,groupBounds,
 import {assetLocked,RenderBoundaryFeather,FloorRenderBoundsPathCache,FloorRenderBoundsResourceCache,SceneRenderIndex,scenePrefetchRegion,scenePrefetchGuard,abortUnwantedImageLoads,clipFloorRenderBounds,drawPlayerWalkableOverlay,drawPlayerTransitionMarkers,drawSceneStack,drawTransitionOverlay,elementHandleAt,elementsAtPoint,compositeFloors,floorCameraBounds,inversePoint,orderedFloors,orderedLayers,pointInPlayableArea,pointInRenderBounds,renderBoundsAABB,transitionHit,transitionShape,transformTransitionEndpoint,transformedFromDrag} from './scene/scene-content.js';
 import {SceneTreeRuntime} from './scene/scene-tree.js';
 import {ObjectMasks,SceneObjectEditor,ObjectPresentation,isSceneObject} from './scene/scene-objects.js';
-import {constrainTokenMovement,canMoveTokenSegment,straightTokenMovement} from './map/movement-geometry.js';
+import {constrainTokenMovement,canMoveTokenSegment,straightTokenMovement,tokenPathHitsObstacle} from './map/movement-geometry.js';
 import {ObstacleEditor} from './map/obstacle-editor.js';
 import {tagIcon} from './rules/tag-icons.js';
 import {guideModel,SpatialGuide} from './combat/movement-guide.js';
-import {movementLimited,paidTurn,formatMovement,movementContext,movementContextValid,movementStatus,movementPreviewKey,acceptMovementCrossingPreview} from './combat/combat-movement.js';
+import {movementLimited,paidTurn,formatMovement,movementContext,movementContextValid,movementStatus,movementPreviewKey,acceptMovementCrossingPreview,hasMovementPassage} from './combat/combat-movement.js';
 import {motionInput,rememberTurn,resumeMotionSequence,normalizeHeading,headingStep,cursorHeading,rpgHeading,followRpgCamera,movementHeading,steeringState,smoothHeading,confirmedLookHeading,commitAimHeading,keyboardDirection,combatWheelHeading,controlHints,currentTokenPosition,transitionView} from './tokens/token-controls.js';
 import {CharacterCatalog,CharacterWatch,statInputValue,statValueFromInput,actionDependencies} from './characters/characters.js';
 import {DefinitionsEditor} from './rules/definitions.js';
@@ -2083,8 +2083,9 @@ function connect(){
     if(msg.type==='elementDelete'){entityReveals.remove('elements',msg.id);delete state.elements[msg.id];sceneRenderIndex.elementChanged(old,null);if(!state.elementCatalog?.[msg.id]&&selectedElement===msg.id)selectElement(null);if(old?.assetId)pruneAssetMetadata(old.assetId);}else if(msg.type==='elementUpsert'&&next){if(!old&&msg.revealed&&visionVisual.entityFade&&!isEditorView())entityReveals.start('elements',next.id,performance.now());state.elements[next.id]=next;sceneRenderIndex.elementChanged(old,next);if(old?.assetId&&old.assetId!==next.assetId)pruneAssetMetadata(old.assetId);if(hoveredObject===next.id)objectPresentation.hideHover();}else if(msg.type==='elementTransform'&&next){state.elements[next.id]=next;sceneRenderIndex.elementChanged(old,next);}
     if(msg.type!=='elementTransform'){reconcileAssetSelection();renderPanels();}else if(selectedElement===msg.id)fillElementProperties();dirty=true;return;
    }
-   const old=state.tokens[msg.id];let next=msg.token;if(state.vision&&Number.isFinite(msg.visionAngle)){state.vision.angles??={};state.vision.angles[msg.id]=msg.visionAngle;}if(msg.asset?.id)state.assets[msg.asset.id]=msg.asset;if(msg.characterDisplay?.id){
+   const old=state.tokens[msg.id];let next=msg.token,passageChanged=false;if(state.vision&&Number.isFinite(msg.visionAngle)){state.vision.angles??={};state.vision.angles[msg.id]=msg.visionAngle;}if(msg.asset?.id)state.assets[msg.asset.id]=msg.asset;if(msg.characterDisplay?.id){
     const cid=msg.characterDisplay.id;state.characterDisplays??={};
+    passageChanged=state.tokens[drag?.id]?.characterInstanceId===cid&&!!state.characterDisplays[cid]?.movementPassage!==!!msg.characterDisplay.movementPassage;
     const moving=old?.characterInstanceId===cid&&(msg.motion||msg.combatMoveToken===msg.id);
     if(!moving)displayUpdateSeq.delete(cid);
     state.characterDisplays[cid]=moving?movementDisplay(state.characterDisplays[cid],msg.characterDisplay):msg.characterDisplay;
@@ -2114,7 +2115,7 @@ function connect(){
   if(characterLinkChanged&&selected===msg.id){syncCharacterWatch();renderCharacterPanel();}
   if(old?.asset&&old.asset!==next?.asset)pruneAssetMetadata(old.asset);
   acceptManeuverSight(msg);
-  if(!next||propertiesChanged||msg.characterDisplay)cancelStaleMovement(false);
+  if(!next||propertiesChanged||msg.characterDisplay)cancelStaleMovement(passageChanged);
   if(selected&&!navigationToken(selected))select(null);
   dirty=true;
  };
@@ -5552,7 +5553,7 @@ function actionGuideStatus(hover){
    const allowed=status.meters>=.001&&canMoveTokenSegment(state,currentFloorID,rule.kind==='place'?target:source,target,{});
    return {...status,allowed,label:allowed?status.label:'Выберите доступную точку',movementFrom:source,movementTo:target,hits:[]};
   }
-  if(rule.kind==='walk')return actionMovementForecast(source,target,status);
+  if(rule.kind==='walk')return actionMovementForecast(source,target,status,hasMovementPassage(state,source));
   const occupied=occupiedMovementPoint(source,target);
   const allowed=status.meters>=.001&&!occupied&&canMoveTokenSegment(state,currentFloorID,target,target,{});
   return {...status,allowed,label:occupied?'Место занято':allowed?status.label:'Выберите доступную точку',hits:[]};
@@ -5570,11 +5571,11 @@ function actionGuideStatus(hover){
  }
  return {...status,...trace,uncertain};
 }
-function actionMovementForecast(from,to,status){
- const {point,clipped}=straightTokenMovement(state,currentFloorID,from,to);
+function actionMovementForecast(from,to,status,passage=false){
+ const {point,clipped}=straightTokenMovement(state,currentFloorID,from,to,{ignoreObstacles:passage});
  const length=spatialTargetStatus(from,point,settingsOf(state)).meters;
  const occupied=occupiedMovementPoint(from,point);
- return {...status,allowed:length>=.001&&!occupied,label:occupied?'Место занято':'Нет доступного отрезка',
+ return {...status,allowed:length>=.001&&!occupied,label:occupied?'Место занято':length<.001?'Нет доступного отрезка':passage&&tokenPathHitsObstacle(state,currentFloorID,from,point)?'Проход определит сервер':status.label,
   movementFrom:from,movementTo:point,modified:clipped,hits:[]};
 }
 let movementNotice=null,movementNoticeTimer;
@@ -5628,7 +5629,8 @@ function drawSpatialGuide(previewConeDrawn){
  if(!isEditorView())options.visible=p=>guidePointVisible({x:camera.x+p.x/camera.scale,y:camera.y+p.y/camera.scale});
  if(g?.combat&&(g.moved||g.blockedPreview)&&status&&state?.tokens?.[g.id]&&g.floorId===currentFloorID){
   const from=g.combat.from,a=guideScreen(from),b=guideScreen(g),token=state.tokens[g.id],r=Math.max(8,token.size*camera.scale/2);
-  const hits=traceMovementGuide(state,g.floorId,from,g,{ignoreObstacles:g.ignoreObstacles,areaEntries:status.areaEntries}).hits;
+  const verifyPassage=hasMovementPassage(state,token);
+  const hits=traceMovementGuide(state,g.floorId,from,g,{ignoreObstacles:g.ignoreObstacles,verifyPassage,areaEntries:status.areaEntries}).hits;
   const exit=g.crossingPreview?.result?.exit;
   if(exit&&status.allowed&&g.crossingPreview.key===movementPreviewKey(g)){
    const source=state.tokens[exit.tokenId];
@@ -5656,7 +5658,9 @@ function drawSpatialGuide(previewConeDrawn){
    options.cone=`M${b.x} ${b.y}L${edge(h-half)}A${radius} ${radius} 0 ${angle>180?1:0} 1 ${edge(h+half)}Z`;
   }
   options.startRadius=r;options.radius=r;options.color=status.reason==='Расчёт пространственных эффектов'?paint.warning:status.reason?paint.bad:paint.ok;
-  if(status.reason&&status.reason!=='Расчёт пространственных эффектов'&&!(contact?.sources.length&&status.reason==='Путь перекрыт')){
+  if(status.reason==='Расчёт пространственных эффектов'&&verifyPassage){
+   options.notice={name:'Перемещение',text:'Проверяем проход и расход',uncertain:true};
+  }else if(status.reason&&status.reason!=='Расчёт пространственных эффектов'&&!(contact?.sources.length&&status.reason==='Путь перекрыт')){
    options.notice={name:'Перемещение',text:status.reason};
   }else if(contact&&!contact.sources.length)options.notice={name:'Перемещение',text:'Путь перекрыт'};
   spatialGuide.draw(guideModel(a,b,hits,contact,options),options);return;
@@ -5942,6 +5946,8 @@ function predictionPose(now,confirmedPose=confirmedVisionPose(now)){
  const eligible=id=>{const t=state.tokens?.[id];return t&&t.floorId===currentFloorID&&canMove(t)&&eyes.some(e=>e.id===id)?t:null;};
  // The accepted manoeuvre owns both position and heading for this frame.
  const stableContour=id=>!!(state.vision.predictionGeometry&&(isEditorView()||state.vision.predictionGeometryPublic===true)&&eyes.some(e=>e.id===id&&(e.angle<360||state.vision.fog)));
+ const passagePrediction=token=>hasMovementPassage(state,token)||visionFollow?.context===context&&visionFollow.id===token.id&&visionFollow.passage;
+ const unconfirmedCrossing=(token,pose)=>!isEditorView()&&(token.x!==pose.x||token.y!==pose.y)&&passagePrediction(token)&&tokenPathHitsObstacle(state,currentFloorID,token,pose);
  if(confirmedPose){confirmedPose.stable=stableContour(confirmedPose.id);visionFollow={context,id:confirmedPose.id,until:now+500};return confirmedPose;}
  let t=null,pose=null;
  if(drag?.type==='token'&&!drag.combat&&drag.floorId===currentFloorID&&drag.sceneId===state.scene.id&&(t=eligible(drag.id))){
@@ -5960,13 +5966,18 @@ function predictionPose(now,confirmedPose=confirmedVisionPose(now)){
  // Keep one consistent contour generator for the locally controlled eye.
  // Exact server confirmations must not toggle the presentation between two
  // differently sampled polygons. Restricted prediction remains clipped.
- if(pose){pose.stable=stableContour(pose.id);visionFollow={context,id:pose.id,until:now+500};return pose;}
+ if(pose){
+  const crossing=unconfirmedCrossing(t,pose);
+  visionFollow={context,id:pose.id,until:now+500,passage:crossing};
+  if(crossing)return null;
+  pose.stable=stableContour(pose.id);return pose;
+ }
  // Follow the rendered position during reconciliation. For a controlled
  // eye with public/editor geometry, retain the same generator at rest too;
  // it uses the confirmed eye heading after local control is released.
  if(visionFollow?.context===context&&(t=eligible(visionFollow.id))){
   const v=visuals.get(t.id)||t,stable=stableContour(t.id)&&controlledToken()?.id===t.id;
-  if(stable||now<=visionFollow.until&&Math.hypot(v.x-t.x,v.y-t.y)>.1)return {id:t.id,floorId:t.floorId,x:v.x,y:v.y,heading:pendingLookAngle(t),stable};
+  if((stable||now<=visionFollow.until&&Math.hypot(v.x-t.x,v.y-t.y)>.1)&&!unconfirmedCrossing(t,v))return {id:t.id,floorId:t.floorId,x:v.x,y:v.y,heading:pendingLookAngle(t),stable};
  }
  visionFollow=null;return null;
 }
@@ -6429,7 +6440,7 @@ function processTokenDrag(now=performance.now(),elapsed=0){
   if(!g.pointerDirty||g.commitWhenPreview){requestCrossingPreview(g,now);return;}g.pointerDirty=false;
   const from=g.combat.from;
   if(g.input!=='look'){
-   const target={x:g.pointerX,y:g.pointerY};g.blockedPreview=null;const position=constrainTokenMovement(state,g.floorId,from,target,{ignoreObstacles:g.ignoreObstacles},(point,limit)=>{g.blockedPreview={point,target,t:limit.parameter,walls:!!limit.walls};});
+   const target={x:g.pointerX,y:g.pointerY};g.blockedPreview=null;const position=constrainTokenMovement(state,g.floorId,from,target,{ignoreObstacles:g.ignoreObstacles||hasMovementPassage(state,token)},(point,limit)=>{g.blockedPreview={point,target,t:limit.parameter,walls:!!limit.walls};});
    if(position){g.x=position.x;g.y=position.y;}
    if(g.input==='keys'&&followLook&&cone&&controlCursor&&!planPan)g.angle=cursorHeading(g,cursorWorld(),camera.scale,g.angle);
   }
@@ -6449,7 +6460,7 @@ function processTokenDrag(now=performance.now(),elapsed=0){
  if(pointerDirty){
   g.pointerDirty=false;const target={x:g.pointerX,y:g.pointerY},from={x:g.networkX,y:g.networkY};
   let wallContact=false;
-  const position=constrainTokenMovement(state,g.floorId,from,target,{ignoreAreas:gm,ignoreObstacles:g.administrativeMove||g.ignoreObstacles},()=>{
+  const position=constrainTokenMovement(state,g.floorId,from,target,{ignoreAreas:gm,ignoreObstacles:g.administrativeMove||g.ignoreObstacles||hasMovementPassage(state,token)},()=>{
    wallContact=true;
    showMovementNotice(token,'Путь перекрыт',target);
   });

@@ -805,15 +805,16 @@ func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, pr
 	if moved && limited && ss.MovementPolicy.SingleSegment && slices.Contains(v.MovementUsed, cid) {
 		return bad("Перемещение за этот ход уже использовано")
 	}
-	limits := tokenMovementLimits{presets: ss.Ruleset.obstaclePlan, ignoreObstacles: !peerUsesPlayerProjection(p) && c.IgnoreObstacles}
-	if moved && !scene.movementAllowed(old.FloorID, m.From, to, limits) {
-		return bad(movementBlockedIssue)
-	}
+	limits := ss.movementLimits(old, "move")
+	limits.ignoreObstacles = !peerUsesPlayerProjection(p) && c.IgnoreObstacles
 	if moved {
+		if issue := scene.movementIssue(old.FloorID, m.From, to, limits); issue != "" {
+			return bad(issue)
+		}
 		if err := ss.checkMovementLinks(scene, old, to, "", c.at); err != nil {
 			return CharacterInstance{}, err
 		}
-		if _, err := ss.followerPaths(scene, old, to, limits, c.at, false); err != nil {
+		if _, err := ss.followerPaths(scene, old, to, c.at, false); err != nil {
 			return CharacterInstance{}, err
 		}
 	}

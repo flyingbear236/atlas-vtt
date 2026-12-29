@@ -321,6 +321,14 @@ func (b *effectClockBatch) payManeuverSpan(scene *Scene, from Token, goal float6
 			return m.Fraction, nil
 		}
 		goal = min(actual, math.Nextafter(goal, m.Fraction))
+		if !m.IgnoreObstacles && scene.ObstacleSettings.Collisions &&
+			len(b.ss.movementPassages(from.CharacterInstanceID, m.movementReason())) != 0 &&
+			scene.obstacleIndex(scene.Floors[from.FloorID], b.ss.Ruleset.obstaclePlan).containsPoint(auraPoint(m.Path.at(goal))) {
+			// A budget cut can land exactly on a passable edge. Keep
+			// the last valid checkpoint and its already confirmed debit.
+			b.reactionNotice(scene, m.Author, "Манёвр остановлен. "+movementPlacementIssue)
+			return m.Fraction, nil
+		}
 		amount = available
 	}
 	cumulative, err := ceilManeuverCost(amount)
@@ -434,7 +442,7 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 		b.offerBoundaryReactions(scene, from)
 		return from, b.validateAuraMove()
 	}
-	limits := tokenMovementLimits{presets: b.ss.Ruleset.obstaclePlan, ignoreObstacles: m.IgnoreObstacles}
+	cause := m.movementReason()
 	base := m.Fraction
 	if reactions == nil && areaID == "" {
 		reactions = b.reactionEvents(scene, auraPath{From: from, To: m.Path.To})
@@ -461,12 +469,12 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 		current := reactions[:count]
 		reactions = reactions[count:]
 		end := m.Path.at(goal)
-		if !scene.movementAllowed(from.FloorID, auraPoint(from), auraPoint(end), limits) {
-			return from, nil
-		}
-		cause := ""
-		if m.Cause != nil {
-			cause = m.Cause.Kind
+		limits := b.ss.movementLimits(from, cause)
+		limits.ignoreObstacles = m.IgnoreObstacles
+		if issue := scene.movementIssue(from.FloorID, auraPoint(from), auraPoint(end), limits); issue != "" {
+			m.Stopped = true
+			b.reactionNotice(scene, m.Author, "Манёвр остановлен. "+issue)
+			return from, b.validateAuraMove()
 		}
 		if areaID == "" {
 			if err := b.ss.checkMovementLinks(scene, from, auraPoint(end), cause, b.clockTime); err != nil {
@@ -475,7 +483,7 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 				return from, b.validateAuraMove()
 			}
 		}
-		followers, err := b.ss.linkedPaths(scene, from, auraPoint(end), limits, b.clockTime, false, areaID)
+		followers, err := b.ss.linkedPaths(scene, from, auraPoint(end), b.clockTime, false, areaID)
 		if err != nil {
 			m.Stopped = true
 			b.reactionNotice(scene, m.Author, "Манёвр остановлен. "+err.Error())
@@ -493,7 +501,7 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 		}
 		end = m.Path.at(actual)
 		if actual < goal && len(followers) != 0 {
-			followers, err = b.ss.followerPaths(scene, from, auraPoint(end), limits, b.clockTime, false)
+			followers, err = b.ss.followerPaths(scene, from, auraPoint(end), b.clockTime, false)
 			if err != nil {
 				return from, err
 			}

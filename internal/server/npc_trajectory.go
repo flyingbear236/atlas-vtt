@@ -154,6 +154,7 @@ func (sc *Scene) npcTrajectory(ss *Session, t Token, speed float64, boundary *Sc
 		walls = sc.obstacleIndex(g.floor, g.presets)
 	}
 	corridor.walls = &walls
+	limits := ss.movementLimits(t, "move")
 
 	// The old suffix is always a safe fallback. Validate both joins in travel
 	// order (including one-way walls) before replacing even a single corner.
@@ -165,7 +166,8 @@ func (sc *Scene) npcTrajectory(ss *Session, t Token, speed float64, boundary *Sc
 		}
 		remaining--
 		sc.npcWork.OffsetChecks++
-		return sc.npcCanWalk(t.FloorID, ss.Ruleset.obstaclePlan, a, b)
+		return sc.obstaclesAllowMovement(limits.presets, t.FloorID, a, b, limits.passage) &&
+			canMoveTokenThroughAreas(sc, t.FloorID, a, b)
 	}
 	if len(path) == 1 {
 		mid := geom.ScenePoint{X: (from.X + goal.X) / 2, Y: (from.Y + goal.Y) / 2}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -375,6 +376,7 @@ func (b *effectClockBatch) blockedDuringMove(t Token) (bool, error) {
 // split must not apply the same crossing grant twice within a single sample.
 func (b *effectClockBatch) applyAuraMove(scene *Scene, path auraPath, events []auraEvent, ignore bool) (Token, bool, error) {
 	old := path.From
+	individual := !ignore && len(b.ss.movementPassages(old.CharacterInstanceID, "move")) != 0
 	b.sweeping = true
 	defer func() { b.sweeping = false }()
 	var seen []crossingHit
@@ -385,14 +387,20 @@ func (b *effectClockBatch) applyAuraMove(scene *Scene, path auraPath, events []a
 			fraction = events[0].Fraction
 		}
 		next := path.at(fraction)
+		if individual {
+			limits := b.ss.movementLimits(old, "move")
+			if issue := scene.obstacleMovementIssue(limits.presets, old.FloorID, auraPoint(old), auraPoint(next), limits.passage); issue != "" {
+				b.movementStop = errors.New(issue)
+				return old, true, b.validateAuraMove()
+			}
+		}
 		if err := b.ss.checkMovementLinks(scene, old, auraPoint(next), "", b.clockTime); err != nil {
-			b.movementLinkStop = err
+			b.movementStop = err
 			return old, true, b.validateAuraMove()
 		}
-		limits := tokenMovementLimits{presets: b.ss.Ruleset.obstaclePlan}
-		followers, err := b.ss.followerPaths(scene, old, auraPoint(next), limits, b.clockTime, false)
+		followers, err := b.ss.followerPaths(scene, old, auraPoint(next), b.clockTime, false)
 		if err != nil {
-			b.movementLinkStop = err
+			b.movementStop = err
 			return old, true, b.validateAuraMove()
 		}
 		if err := b.stageFollowers(scene, followers, false); err != nil {

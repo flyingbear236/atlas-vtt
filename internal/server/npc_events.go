@@ -87,6 +87,10 @@ func npcWalkingSpeed(r *npcRoute, token Token, local []EffectGrant) (float64, er
 
 func (s *Server) npcTravelStep(r *npcRoute, from Token, point geom.ScenePoint, start time.Time) (npcRouteStep, error) {
 	ss, scene := r.ss, r.scene
+	limits := ss.movementLimits(from, "move")
+	if (len(limits.passage) != 0 || len(r.step.passage) != 0) && !scene.movementAllowed(from.FloorID, auraPoint(from), point, limits) {
+		return npcRouteStep{}, fmt.Errorf("%s", movementBlockedIssue)
+	}
 	to := from
 	to.X, to.Y = point.X, point.Y
 	heading := math.Atan2(to.Y-from.Y, to.X-from.X) * 180 / math.Pi
@@ -151,7 +155,11 @@ func (s *Server) npcTravelStep(r *npcRoute, from Token, point geom.ScenePoint, s
 		}
 	}
 	to = path.at(fraction)
-	step := npcRouteStep{path: auraPath{from, to}, start: start, end: start.Add(npcStepDuration(distance*fraction, speed)), phase: "move", speed: speed, local: grants}
+	if len(limits.passage) != 0 && scene.ObstacleSettings.Collisions &&
+		scene.obstacleIndex(scene.Floors[from.FloorID], limits.presets).containsPoint(auraPoint(to)) {
+		return npcRouteStep{}, fmt.Errorf("%s", movementBlockedIssue)
+	}
+	step := npcRouteStep{path: auraPath{from, to}, start: start, end: start.Add(npcStepDuration(distance*fraction, speed)), phase: "move", speed: speed, local: grants, passage: limits.passage}
 	for _, h := range hits {
 		if h.Rule.Duration != nil && h.Fraction <= fraction {
 			h.Fraction = 1

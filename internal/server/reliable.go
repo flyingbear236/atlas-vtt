@@ -50,7 +50,12 @@ const previewContextChangedErrorCode = "previewContextChanged"
 
 const previewContextChangedIssue = "Контекст Player View изменился"
 
-const movementBlockedIssue = "Токен нельзя переместить за границы игровой области"
+const movementBlockedIssue = "Путь перекрыт"
+const movementPlacementIssue = "Нельзя остановиться в выбранной точке. Выберите свободное место"
+
+func isMovementGeometryIssue(issue string) bool {
+	return issue == movementBlockedIssue || issue == movementPlacementIssue
+}
 
 type persistenceClass uint8
 
@@ -450,7 +455,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			revision = current.Revision
 		}
 		response := map[string]any{"type": "ack", "client": c.Client, "seq": c.Seq, "error": r.Error, "revision": revision, "sceneId": sceneID}
-		if r.Error == movementBlockedIssue || r.Error == errCombatTokenState.Error() || isMovementLinkIssue(r.Error) {
+		if isMovementGeometryIssue(r.Error) || r.Error == errCombatTokenState.Error() || isMovementLinkIssue(r.Error) {
 			response["errorCode"] = movementBlockedErrorCode
 			if r.Error == errCombatTokenState.Error() && c.Type == "final" && ss.CombatSceneID != sceneID {
 				if current := ss.Scenes[sceneID]; current != nil {
@@ -775,9 +780,10 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		if c.Type != "combatMove" && !c.AdministrativeMove {
 			from, to := geom.ScenePoint{X: old.X, Y: old.Y}, geom.ScenePoint{X: c.Token.X, Y: c.Token.Y}
 			player := peerUsesPlayerProjection(p)
-			limits := tokenMovementLimits{presets: ss.Ruleset.obstaclePlan, ignoreAreas: !player, ignoreObstacles: !player && c.IgnoreObstacles}
-			if !scene.movementAllowed(old.FloorID, from, to, limits) {
-				issue = movementBlockedIssue
+			limits := ss.movementLimits(old, "move")
+			limits.ignoreAreas, limits.ignoreObstacles = !player, !player && c.IgnoreObstacles
+			if routeIssue := scene.movementIssue(old.FloorID, from, to, limits); routeIssue != "" {
+				issue = routeIssue
 				break
 			}
 			if err := ss.checkMovementLinks(scene, old, to, "", c.at); err != nil {
@@ -837,8 +843,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			if c.LookAngle != nil {
 				t.LookAngle = *c.LookAngle
 			}
-			limits := tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}
-			followers, err := ss.followerPaths(scene, old, auraPoint(t), limits, c.at, adminReposition)
+			followers, err := ss.followerPaths(scene, old, auraPoint(t), c.at, adminReposition)
 			if err != nil {
 				issue = err.Error()
 				break
@@ -1565,8 +1570,8 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 		if stoppedByState {
 			reason := errCombatTokenState
-			if moveEffects != nil && moveEffects.movementLinkStop != nil {
-				reason = moveEffects.movementLinkStop
+			if moveEffects != nil && moveEffects.movementStop != nil {
+				reason = moveEffects.movementStop
 			}
 			s.send(p, map[string]any{"type": "error", "operation": "move", "errorCode": movementBlockedErrorCode, "sceneId": sceneID, "id": t.ID, "floorId": t.FloorID, "x": t.X, "y": t.Y, "message": reason.Error(), "stateBlocked": reason == errCombatTokenState})
 		}
@@ -1601,7 +1606,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			s.refreshCharacterWatches(ss, nil, true)
 		}
 	} else if issue != "" && c.Seq == 0 && issue != staleMotionIssue {
-		if (issue == movementBlockedIssue || issue == errCombatTokenState.Error() || isMovementLinkIssue(issue)) && exists {
+		if (isMovementGeometryIssue(issue) || issue == errCombatTokenState.Error() || isMovementLinkIssue(issue)) && exists {
 			// Preview rejections are expected while a pointer presses against a
 			// boundary. Return only the authoritative position: a full snapshot on
 			// every pointer move is both disruptive and unnecessarily expensive.
@@ -2166,6 +2171,7 @@ func (s *Server) publishObservedAt(ss *Session, registry EffectiveRegistry, scen
 				if display, ok := characterDisplayForConfig(ss, registry, t.CharacterInstanceID); ok {
 					if len(registry.Effects) > 0 && canInspectTokenEffects(ss, p.member, p.playerPreview, t.CharacterInstanceID) {
 						display.EffectNames = tokenEffectNamesForCharacter(registry, ss.CharacterInstances[t.CharacterInstanceID])
+						display.MovementPassage = len(ss.movementPassages(t.CharacterInstanceID, "move")) != 0
 					}
 					v["characterDisplay"] = display
 				}

@@ -400,6 +400,12 @@ func (s *RulesetSnapshot) prepareRulesetExpressionsWithCatalog(checkCatalog bool
 	if err := s.compileExpressions(); err != nil {
 		return err
 	}
+	if m := s.Registry.mechanics; m != nil && len(m.passages) != 0 {
+		if s.obstaclePlan == nil {
+			s.obstaclePlan = &board.CompiledObstaclePresets{}
+		}
+		s.obstaclePlan.IndividualPassage = true
+	}
 	return s.compileGeneration(checkCatalog)
 }
 

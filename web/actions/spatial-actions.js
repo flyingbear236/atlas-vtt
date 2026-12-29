@@ -310,11 +310,11 @@ export function traceActionGuide(state,floor,a,b,policy={},excludedDoor=''){
 
 // This trace is independent of the cost model. Even if private geometry
 // requires a server reply, public crossings keep their own positions.
-export function traceMovementGuide(state,floor,a,b,{ignoreObstacles=false,areaEntries,wallsOnly=false}={}){
+export function traceMovementGuide(state,floor,a,b,{ignoreObstacles=false,verifyPassage=false,areaEntries,wallsOnly=false}={}){
  const hits=[];
  if(a.x===b.x&&a.y===b.y)return {hits};
  if(!ignoreObstacles)wallHits(state,floor,a,b,({id,props:p},t,side)=>{
-  const blocked=!!p.blocksMovement&&(!p.movementSide||p.movementSide===side);
+  const blocked=!verifyPassage&&!!p.blocksMovement&&(!p.movementSide||p.movementSide===side);
   if(!blocked&&(wallsOnly||!p.move?.length||p.movementEffectSide&&p.movementEffectSide!==side))return;
   hits.push({t,source:id,name:p.name,blocked,modified:!blocked,effects:blocked?[blockEffect]:p.move});
  });
