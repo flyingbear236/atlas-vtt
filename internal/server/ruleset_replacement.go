@@ -263,6 +263,7 @@ func (impact *rulesetReplacementImpact) stageSceneCleanup(ss *Session) (rollback
 	}
 	var saved []savedScene
 	removedAreas := map[string]bool{}
+	removedParents := map[string]bool{}
 	if impact != nil {
 		removedCharacters := make(map[string]bool, len(impact.Characters))
 		for _, character := range impact.Characters {
@@ -298,6 +299,9 @@ func (impact *rulesetReplacementImpact) stageSceneCleanup(ss *Session) (rollback
 				}
 				scene.Areas = slices.DeleteFunc(slices.Clone(scene.Areas), func(area AreaEffect) bool {
 					_, found := slices.BinarySearch(change.Areas, area.ID)
+					if found && area.Aura != nil && area.Aura.ParentID != "" {
+						removedParents[area.Aura.ParentID] = true
+					}
 					return found
 				})
 			}
@@ -309,8 +313,11 @@ func (impact *rulesetReplacementImpact) stageSceneCleanup(ss *Session) (rollback
 		if len(removedAreas) == 0 {
 			break
 		}
-		if slices.ContainsFunc(inst.TimedEffects, func(e TimedEffect) bool { return removedAreas[e.AreaID] }) {
-			inst.TimedEffects = slices.DeleteFunc(slices.Clone(inst.TimedEffects), func(e TimedEffect) bool { return removedAreas[e.AreaID] })
+		removed := func(e TimedEffect) bool {
+			return removedAreas[e.AreaID] || removedParents[e.ID] || e.MovementLink != nil && removedAreas[e.MovementLink.AreaID]
+		}
+		if slices.ContainsFunc(inst.TimedEffects, removed) {
+			inst.TimedEffects = slices.DeleteFunc(slices.Clone(inst.TimedEffects), removed)
 			ss.CharacterInstances[id] = inst
 		}
 	}

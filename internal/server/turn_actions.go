@@ -2,7 +2,6 @@ package server
 
 import (
 	"errors"
-	"fmt"
 	"net/url"
 	"slices"
 
@@ -102,15 +101,8 @@ func (actor turnActionActor) prompt(ss *Session, scene *Scene, offer maptools.Tu
 			return nil
 		}
 		costs = mode.costs
-	} else if override, ok := ss.CombatSettings.Costs[offer.ActionID]; ok {
-		costs = nil
-		if len(override) != 0 {
-			var entries []actionCostEntry
-			for stat, price := range override {
-				entries = append(entries, actionCostEntry{stat: stat, raw: price})
-			}
-			costs = [][]actionCostEntry{entries}
-		}
+	} else {
+		costs = ss.turnCosts(offer.ActionID, costs)
 	}
 	if status := combatStatusFor(ss.tokenStateRules(actor.registry), actor.state); status != nil && status.Block {
 		view.Reason, view.CanContinue = errCombatTokenState.Error(), false
@@ -135,34 +127,41 @@ func (actor turnActionActor) prompt(ss *Session, scene *Scene, offer maptools.Tu
 	return view
 }
 
-func (ss *Session) openTurnActions(scene *Scene, token Token) ([]maptools.TurnAction, error) {
+func (ss *Session) openTurnActions(scene *Scene, token Token, v *maptools.InitiativeState) {
 	if !ss.Ruleset.hasTurnPrompts {
-		return nil, nil
+		return
 	}
 	actor, ok := ss.turnActionActor(token)
 	if !ok {
-		return nil, nil
+		return
 	}
-	var offers []maptools.TurnAction
-	// Two equipped copies of the same rule still produce one offer.
+	// Only prompts depend on eligibility at turn opening. Optional actions
+	// are quoted from the actor's current grants when their window is shown.
+	seen := make(map[string]bool)
 	for _, source := range actor.state.ActionSources {
-		if r := ss.Ruleset.initiative; r != nil && source.ActionID == r.actionID {
+		plan := ss.Ruleset.actionPlans[source.ActionID]
+		switch plan.turnAt {
+		case "turn_start":
+			v.Window, v.WindowVersion = "turn_start", 1
+		case "turn_end":
+			v.HasTurnEnd = true
+		}
+		if plan.turnPrompt == "" || plan.turnPrompt == "initiative" || seen[source.ActionID] {
 			continue
 		}
 		offer := maptools.TurnAction{CharacterID: actor.instance.ID, ActionID: source.ActionID, SourceID: source.SourceID}
-		if view := actor.prompt(ss, scene, offer); view != nil && view.CanContinue &&
-			!slices.ContainsFunc(offers, func(open maptools.TurnAction) bool { return open.ActionID == offer.ActionID }) {
-			if len(offers) == maptools.MaxTurnActions {
-				return nil, fmt.Errorf("Слишком много проверок и напоминаний в начале хода. Оставьте не более %d", maptools.MaxTurnActions)
-			}
-			offers = append(offers, offer)
+		if view := actor.prompt(ss, scene, offer); view != nil && view.CanContinue {
+			seen[source.ActionID] = true
+			v.TurnActions = append(v.TurnActions, offer)
 		}
 	}
-	return offers, nil
 }
 
 // Invalidated offers stay closed if a later edit restores the old condition.
 func (ss *Session) pruneTurnActions(scene *Scene) {
+	if !ss.hasTurnPrompt(scene) {
+		return
+	}
 	actor, ok := ss.turnActionActor(scene.Tokens[scene.Initiative.Active])
 	if !ok {
 		scene.Initiative.TurnActions = nil
@@ -180,8 +179,12 @@ func (ss *Session) pruneTurnActions(scene *Scene) {
 	}
 }
 
+func (ss *Session) hasTurnPrompt(scene *Scene) bool {
+	return len(scene.Initiative.TurnActions) != 0
+}
+
 func (b *effectClockBatch) requiredTurnAction(scene *Scene) bool {
-	if len(scene.Initiative.TurnActions) == 0 {
+	if !b.ss.hasTurnPrompt(scene) {
 		return false
 	}
 	actor, ok := b.ss.turnActionActor(scene.Tokens[scene.Initiative.Active])
@@ -197,7 +200,7 @@ func (b *effectClockBatch) requiredTurnAction(scene *Scene) bool {
 }
 
 func turnActionViews(ss *Session, scene *Scene, p *peer) []*actionProgressView {
-	if !scene.Initiative.Rolling && len(scene.Initiative.TurnActions) == 0 || p == nil || !sceneVisible(scene, p.member) {
+	if !scene.Initiative.Rolling && !ss.hasTurnPrompt(scene) || p == nil || !sceneVisible(scene, p.member) {
 		return nil
 	}
 	if scene.Initiative.Rolling {

@@ -97,17 +97,29 @@ func TestMovingAreaPoint(t *testing.T) {
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	s, ss, sc := f.server, f.session, f.sceneA
-	r1Install(t, f, loadWorkingDND(t, f), "djinni", "radan")
-	actor := placeConditionToken(f, "token-a", "djinni", "gm", 50, 50)
+	// Independent diagnostic circle. Every real entry remains eligible.
+	r1Install(t, f, loadWorkingDND(t, f, func(src string) string {
+		return src + `
+[preset.probe]
+name="Проверка"
+kind="monster"
+actions=["action.probe"]
+[action.probe]
+target="select(point)"
+modes.use={name="Установить", cost={act=1}}
+area={shape="circle",radius={formula="5",unit="ft"},duration=60,aura={trigger="enter",targets="opposite",combat="manual",outside="off",continuation="choice",action="action.area_contact_dodge"}}
+`
+	}), "probe", "radan")
+	actor := placeConditionToken(f, "token-a", "probe", "gm", 50, 50)
 	target := placeConditionToken(f, "victim", "radan", "alice", 80, 50)
 	setupConditionMap(f)
 	dndStartCombat(t, f)
-	r1Resource(f, "djinni", "act", 1)
+	r1Resource(f, "probe", "act", 1)
 	gm, alice := dndPeer(ss, sc, "gm", actor.ID), dndPeer(ss, sc, "alice", target.ID)
-	req := &ActionExecutionRequest{ActionID: "djinni_whirlwind", CharacterID: "djinni", ActorTokenID: actor.ID,
+	req := &ActionExecutionRequest{ActionID: "probe", CharacterID: "probe", ActorTokenID: actor.ID,
 		ModeID: "use", Point: &ActionMapPoint{FloorID: actor.FloorID, ScenePoint: geom.ScenePoint{X: 70, Y: 50}}}
 	s.command(ss, gm, dndActionCommand(ss, sc, "whirlwind", 1, req))
-	if len(sc.Areas) != 1 || sc.Areas[0].Aura.TokenID != "" || sc.Areas[0].Center.X != 70 || sc.Areas[0].Source.CharacterID != "djinni" {
+	if len(sc.Areas) != 1 || sc.Areas[0].Aura.TokenID != "" || sc.Areas[0].Center.X != 70 || sc.Areas[0].Source.CharacterID != "probe" {
 		t.Fatal("point aura was not created", ss.Receipts)
 	}
 	a := sc.Areas[0]
@@ -345,7 +357,7 @@ func TestBrowserMovingArea(t *testing.T) {
 	target := placeConditionToken(f, "victim", "radan", "alice", 530, 200)
 	setupConditionMap(f)
 	dndStartCombat(t, f)
-	sc.MapTools.Calibration.MetersPerUnit = .03
+	sc.MapTools.Calibration.MetersPerUnit = .08
 	ss.CombatSettings.ActionRollMode = "manual"
 	r1Resource(f, "djinni", "act", 1)
 	f.rng.values = []int{19}
@@ -366,12 +378,12 @@ func TestBrowserMovingArea(t *testing.T) {
  await click('.overlay-select summary');
  await click('button[aria-label="Области"]');
  (await wait(()=>buttonWithText('Геометрия'),'aura geometry')).click();
- const move=await wait(()=>buttonWithText('Перенести центр ауры')?.checkVisibility()&&buttonWithText('Перенести центр ауры'),'center action');
+ const move=await wait(()=>buttonWithText('Переставить без пути')?.checkVisibility()&&buttonWithText('Переставить без пути'),'center action');
  if(move.getBoundingClientRect().bottom>innerHeight)throw Error('active area is below the creation form');
  `)
 	capture(gm, "moving-area-geometry")
 	run(gm, `
- [...document.querySelectorAll('button')].find(btn=>btn.textContent.trim()==='Перенести центр ауры').click();
+ [...document.querySelectorAll('button')].find(btn=>btn.textContent.trim()==='Переставить без пути').click();
  await window.impactUI.pick(450,200);
  await window.impactUI.wait(()=>!document.body.innerText.includes('Укажите центр области на карте'),'geometry submitted');
  `)
@@ -386,7 +398,7 @@ func TestBrowserMovingArea(t *testing.T) {
 	leader := dndPeer(ss, sc, "gm", gmToken.ID)
 	s.command(ss, leader, Command{Type: "initiativeUpdate", SceneID: sc.ID, Client: "initiative", Seq: 2, BattleContext: ss.combatContext(),
 		InitiativeCommand: &maptools.InitiativeCommand{Operation: "next", TokenID: gmToken.ID, TurnID: sc.Initiative.TurnID, Round: sc.Initiative.Round}})
-	walk := movementCommand(sc, target, 1, 410, 200)
+	walk := movementCommand(sc, target, 1, 495, 200)
 	walk.CombatMove.Turn, walk.BattleContext = combatMovementTurn(sc), ss.combatContext()
 	s.command(ss, dndPeer(ss, sc, "alice", target.ID), walk)
 	f.server.mu.Unlock()
@@ -394,7 +406,7 @@ func TestBrowserMovingArea(t *testing.T) {
  const {q,wait,primary}=impactUI;
  await wait(primary,'manual contact roll');
  const box=q('.rollbox');
- if(q('#characterPanel').checkVisibility()||!box.innerText.includes('Ловкость СЛ 13')||!box.innerText.includes('Обязательная проверка'))throw Error(box.innerText);
+ if(q('#characterPanel').checkVisibility()||!box.innerText.includes('Сила СЛ 17')||!box.innerText.includes('Обязательная проверка'))throw Error(box.innerText);
  for(const label of ['без затрат','При провале','При успехе','Без ответа'])if(!box.innerText.includes(label))throw Error(box.innerText);
  if(box.getBoundingClientRect().right>innerWidth||box.getBoundingClientRect().bottom>innerHeight||box.scrollWidth>box.clientWidth)throw Error('roll clips');
  q('.rollbox header button').click();
@@ -417,7 +429,7 @@ func TestBrowserMovingArea(t *testing.T) {
  await wait(()=>!q('.rollbox')?.innerText.includes('Пройденный участок сохранён'),'complete');
  `)
 	f.server.mu.Lock()
-	ok := sc.Maneuver == nil && sc.Tokens[target.ID].X == 410 && f.rng.next == 1
+	ok := sc.Maneuver == nil && sc.Tokens[target.ID].X == 495 && f.rng.next == 1
 	receipt := ss.Receipts["alice:movement"].Error
 	message, _ := json.Marshal(projectAreas(ss, sc, true, target.FloorID, nil))
 	f.server.mu.Unlock()
@@ -426,6 +438,38 @@ func TestBrowserMovingArea(t *testing.T) {
 	}
 	if strings.Contains(string(message), "djinni") || strings.Contains(string(message), "anchorTokenId") {
 		t.Fatal("point preview exposes the author", string(message))
+	}
+	s.mu.Lock()
+	back := movementCommand(sc, sc.Tokens[target.ID], 2, 530, 200)
+	back.CombatMove.Turn, back.BattleContext = combatMovementTurn(sc), ss.combatContext()
+	s.command(ss, dndPeer(ss, sc, "alice", target.ID), back)
+	s.command(ss, leader, Command{Type: "initiativeUpdate", SceneID: sc.ID, Client: "initiative", Seq: 3, BattleContext: ss.combatContext(), InitiativeCommand: &maptools.InitiativeCommand{Operation: "next", TokenID: target.ID, TurnID: sc.Initiative.TurnID, Round: sc.Initiative.Round}})
+	f.rng.values = []int{0}
+	s.mu.Unlock()
+	run(gm, `
+ const {q,wait,pick}=impactUI;
+ if(q('#characterPanel').checkVisibility())throw Error('sheet open');
+ (await wait(()=>q('.combat-hud-options [data-action="whirlwind_move"]'),'turn option')).click();
+ await wait(()=>q('.character-action-target-prompt').innerText.includes('Перемещение области'),'move center');
+ await pick(500,200);
+ `)
+	run(player, `
+ const {q,wait,primary}=impactUI;
+ await wait(()=>primary()&&q('.rollbox').innerText.includes('Сила СЛ 17'),'stationary check');
+ primary().click();
+ `)
+	run(gm, `
+ const {q,wait}=impactUI;
+ const resume=await wait(()=>[...document.querySelectorAll('.rollbox button')].find(b=>!b.disabled&&b.innerText.includes('Продолжить')),'resume area');
+ if(!q('.rollbox').innerText.includes('С областью переместится Радан'))throw Error(q('.rollbox').innerText);
+ resume.click();
+ await wait(()=>!q('.rollbox')?.innerText.includes('Пройденный участок сохранён'),'complete area');
+ `)
+	s.mu.Lock()
+	ok = sc.Maneuver == nil && sc.Areas[0].Center.X == 500 && sc.Tokens[target.ID].X == 576.2 && f.rng.next == 2
+	s.mu.Unlock()
+	if !ok {
+		t.Fatal("center and passenger did not finish through the HUD")
 	}
 	if mock := os.Getenv("ATLAS_AREA_MOCK"); mock != "" {
 		player.call("Page.navigate", map[string]any{"url": mock})

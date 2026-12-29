@@ -152,6 +152,7 @@ func (before *actionChangeBefore) includeAction(ss *Session, action *actionCommi
 		}
 	}
 	before.includeClock(action.areaClock)
+	before.includeClock(action.turnClock)
 	before.includeClock(action.deferredBatch)
 	if action.deferredBatch != nil {
 		rememberFirst(before.preparations, action.deferredScene, action.previousPreparations)
@@ -188,10 +189,16 @@ func (before *actionChangeBefore) record(b *changeBuilder, ss *Session) {
 func (b *changeBuilder) action(ss *Session, action *actionCommit) {
 	before := newActionChangeBefore()
 	before.includeAction(ss, action)
+	if action.turnClock != nil && action.movement == nil && action.turnScene.Maneuver != nil {
+		sc := action.turnScene
+		b.record(changeKey{SceneID: sc.ID, Entity: "scene", ID: sc.ID, Component: "maneuver"}, nil, false, sc.Maneuver, true)
+	}
 	if m := action.movement; m != nil {
 		before.includeClock(m.clock)
 		scene := m.scene
-		b.record(changeKey{SceneID: scene.ID, Entity: "token", ID: m.after.ID, Component: "pose"}, poseOf(m.before), true, poseOf(m.after), true)
+		if m.after.ID != "" {
+			b.record(changeKey{SceneID: scene.ID, Entity: "token", ID: m.after.ID, Component: "pose"}, poseOf(m.before), true, poseOf(m.after), true)
+		}
 		m.clock.followers.record(b)
 		key := changeKey{SceneID: scene.ID, Entity: "scene", ID: scene.ID, Component: "maneuver"}
 		b.record(key, m.maneuver, m.maneuver != nil, scene.Maneuver, scene.Maneuver != nil)

@@ -46,6 +46,7 @@ func (r movementLinkRule) summary() string {
 // Keep the two map representatives chosen by the action. A second token for
 // either character must neither inherit the restriction nor become its anchor.
 type movementLinkAddress struct {
+	AreaID    string `json:"areaId,omitempty" toml:"area_id,omitempty"`
 	Scene     string `json:"scene"`
 	Source    string `json:"source"`
 	Recipient string `json:"recipient"`
@@ -179,7 +180,7 @@ func (ss *Session) hasFollowers(cid, scene, token string) bool {
 	if len(ss.followersBySource[cid]) != 0 {
 		for recipient := range ss.followersBySource[cid] {
 			for _, e := range ss.CharacterInstances[recipient].TimedEffects {
-				if rule := ss.movementLinkRule(e); e.Source.CharacterID == cid && rule != nil && rule.follow && e.activeAddressed() &&
+				if rule := ss.movementLinkRule(e); e.Source.CharacterID == cid && rule != nil && rule.follow && e.MovementLink.AreaID == "" && e.activeAddressed() &&
 					(scene == "" || e.MovementLink.Scene == scene && e.MovementLink.Source == token) {
 					return true
 				}
@@ -206,7 +207,7 @@ func (ss *Session) npcMovementLinked(scene *Scene, token Token) bool {
 			if rule == nil || rule.follow && !e.activeAddressed() || e.MovementLink.Scene != scene.ID || e.MovementLink.Recipient != token.ID {
 				return false
 			}
-			source := scene.Tokens[e.MovementLink.Source]
+			source := e.linkSource(scene, time.Time{})
 			return source.ID != "" && source.FloorID == token.FloorID && source.CharacterInstanceID == e.Source.CharacterID
 		})
 }
@@ -223,7 +224,7 @@ func (ss *Session) checkMovementLinks(scene *Scene, token Token, to geom.ScenePo
 		if rule.follow && (!e.activeAddressed() || cause == "follow") || cause != "" && cause != "walk" && rule.forced != "stop" {
 			continue
 		}
-		source := scene.tokenAt(e.MovementLink.Source, at)
+		source := e.linkSource(scene, at)
 		if source.ID == "" || source.CharacterInstanceID != e.Source.CharacterID || source.FloorID != token.FloorID {
 			continue
 		}
@@ -277,7 +278,7 @@ func (b *effectClockBatch) reconcileMovementLinks(scene *Scene, old, next Token,
 			if rule.forced != "break" || cause == "follow" && rule.follow {
 				return false
 			}
-			source := scene.tokenAt(e.MovementLink.Source, b.clockTime)
+			source := e.linkSource(scene, b.clockTime)
 			return source.ID != "" && source.FloorID == old.FloorID && source.CharacterInstanceID == e.Source.CharacterID &&
 				(rule.follow && auraPoint(old) != auraPoint(next) ||
 					rule.check(auraPoint(old), auraPoint(next), auraPoint(source), scene.MapTools.Calibration.MetersPerUnit, cause == "place") != nil)
@@ -288,7 +289,7 @@ func (b *effectClockBatch) reconcileMovementLinks(scene *Scene, old, next Token,
 	if departed {
 		for _, recipient := range defs.SortedIDs(ss.effectLinks[cid]) {
 			if err := clear(recipient, func(e TimedEffect) bool {
-				return e.MovementLink != nil && e.MovementLink.Scene == scene.ID && e.MovementLink.Source == old.ID && e.Source.CharacterID == cid
+				return e.MovementLink != nil && e.MovementLink.AreaID == "" && e.MovementLink.Scene == scene.ID && e.MovementLink.Source == old.ID && e.Source.CharacterID == cid
 			}); err != nil {
 				return err
 			}

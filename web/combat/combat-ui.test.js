@@ -255,7 +255,7 @@ test('combat HUD introduction and active styling are role-independent, without g
   const classes=new Set(),node=()=>({hidden:false,children:[],textContent:'',replaceChildren(...items){this.children=items;}});
   const hud=Object.assign(Object.create(CombatHUD.prototype),{
    getState:()=>state,isGM:()=>gm,root:{hidden:true,classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);}}},
-   mode:node(),turn:node(),status:node(),find:node(),resourceRows:new Map(),resources:node(),resourceBox:node(),nav:node(),dots:node(),end:node(),finish:node(),actionBox:node(),
+   mode:node(),turn:node(),status:node(),find:node(),resourceRows:new Map(),resources:node(),resourceBox:node(),nav:node(),dots:node(),end:node(),finish:node(),actionBox:node(),options:node(),
    collapse(){},showPage(){},stopIntro(){},intro(){this.intros++;},applyPreview(){},intros:0,
   });
   return {state,hud,classes};
@@ -268,6 +268,7 @@ test('combat HUD introduction and active styling are role-independent, without g
   assert.equal(hud.turn.textContent,'Ведущий добавляет токены в бой');
   assert.equal(hud.find.hidden,true);
   assert.equal(hud.intros,1);assert.equal(hud.end.hidden,true);assert.equal(hud.finish.hidden,!gm);
+  assert.equal(hud.options.hidden,true);
   state.initiative.round=1;
   hud.refresh();
   if(!gm)assert.equal(hud.turn.textContent,'Ход другого участника');

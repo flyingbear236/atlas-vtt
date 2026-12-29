@@ -131,6 +131,7 @@ type actionCallContext struct {
 	reaction           bool
 	reservation        string
 	forcedCheck        bool
+	aura               *auraEvent
 	limits             *actionCompoundState
 	child              bool
 	manual             bool

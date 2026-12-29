@@ -213,7 +213,7 @@ func (r *actionExecution) resolveSpatial(ss *Session, scene *Scene, member *Memb
 	}
 	r.spatial = actionSpatialContext{scene: scene, actor: actor, point: point, hasPoint: true, carrierID: carrierID}
 	if !scene.ObstacleSettings.SpatialActions || plan.spatialPolicy.ignore || plan.spatialPolicy.disabled ||
-		plan.movement != nil && plan.movement.kind == "place" && plan.selector == "select(point)" {
+		plan.movement != nil && (plan.movement.kind == "place" || plan.movement.area != "") && plan.selector == "select(point)" {
 		if old := r.spatialPrevious; old != nil && old.SpatialEffects != nil && sameSpatialRequest(old.Request, req) {
 			r.spatialEffects = *old.SpatialEffects
 		}

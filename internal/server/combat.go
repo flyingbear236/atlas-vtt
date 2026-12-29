@@ -395,15 +395,8 @@ func (r *actionExecution) chargeActionCosts(action compiledAction, modeID string
 		r.appendTraceStep(ActionTraceStep{Kind: "check", Name: "mode", Result: mode.name})
 		costs = mode.costs
 		frame = &ExpressionFrame{Bindings: frame.Bindings, observeRead: frame.observeRead, observeStep: frame.observeStep}
-	} else if overrides, ok := r.session.CombatSettings.Costs[r.result.ActionID]; ok && !action.callOnly {
-		costs = nil
-		if len(overrides) > 0 {
-			var entries []actionCostEntry
-			for _, stat := range defs.SortedIDs(overrides) {
-				entries = append(entries, actionCostEntry{stat: stat, raw: overrides[stat]})
-			}
-			costs = [][]actionCostEntry{entries}
-		}
+	} else if !action.callOnly {
+		costs = r.session.turnCosts(r.result.ActionID, costs)
 	}
 	paymentState := r.actorState
 	if r.ordinaryActorState != nil {

@@ -257,6 +257,9 @@ func (s *Server) expireCheck(ss *Session, p *actionProgress, now time.Time) {
 		err = m.reconcileAreas(ss)
 	}
 	if err == nil {
+		err = m.finishTurnAction(ss, cmd)
+	}
+	if err == nil {
 		changes := newChangeBuilder(ss, p.SceneID, p.OwnerID, cmd, "", "", before)
 		changes.game = true
 		changes.action(ss, m)

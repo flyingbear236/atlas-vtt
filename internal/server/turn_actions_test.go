@@ -129,21 +129,25 @@ func TestTurnPromptRestart(t *testing.T) {
 
 func TestTurnPromptLimit(t *testing.T) {
 	source := checkExample(t)
-	var grants, actions strings.Builder
-	for i := 0; i < maptools.MaxTurnActions; i++ {
-		fmt.Fprintf(&grants, `"action.note%d", `, i)
+	const reminders = 16
+	var grants []string
+	var actions strings.Builder
+	for i := 0; i < reminders; i++ {
+		grants = append(grants, fmt.Sprintf("note%d", i))
 		fmt.Fprintf(&actions, "\n[action.note%d]\nname=\"Уточнить\"\nturn_prompt=\"reminder\"\nmessage=\"Решено\"\n", i)
 	}
-	grants.WriteString(`"action.required", `)
+	grants = append(grants, "required")
 	actions.WriteString("\n[action.required]\nname=\"Проверка\"\nturn_prompt=\"check\"\nroll=\"1d6\"\n")
-	f := checkFixture(t, strings.Replace(source, "actions = [", "actions = ["+grants.String(), 1)+actions.String(), true)
+	f := checkFixture(t, grantDND(t, source, "character", "hero", grants...)+actions.String(), true)
 	s, ss, sc := f.server, f.session, f.sceneA
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sc.Initiative.Entries = []maptools.InitiativeEntry{{TokenID: "token-a"}, {TokenID: "guard"}}
 	s.command(ss, dndPeer(ss, sc, "gm", "token-a"), Command{Type: "initiativeUpdate", SceneID: sc.ID, Client: "init", Seq: 1,
 		InitiativeCommand: &maptools.InitiativeCommand{Operation: "start"}})
-	if ss.Receipts["gm:init"].Error == "" || ss.CombatSceneID != "" || sc.Initiative.TurnID != "" || f.rng.next != 0 {
+	views := turnActionViews(ss, sc, dndPeer(ss, sc, "gm", "token-a"))
+	if ss.Receipts["gm:init"].Error != "" || ss.CombatSceneID != sc.ID || sc.Initiative.TurnID == "" || f.rng.next != 0 ||
+		len(views) != reminders+1 || !(&effectClockBatch{ss: ss}).requiredTurnAction(sc) {
 		t.Fatal("turn started with a truncated list of checks", ss.Receipts["gm:init"].Error, sc.Initiative.TurnActions)
 	}
 }

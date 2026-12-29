@@ -210,7 +210,7 @@ func (s *Server) refreshObservedProjectionAt(ss *Session, scene *Scene, p *peer,
 		p.predictionGeometrySent, p.predictionGeometryPublicSent = nil, false
 	}
 	player := peerUsesPlayerProjection(p)
-	areas := projectAreas(ss, scene, player, floorID, p.region, v)
+	areas := areasForPeer(ss, scene, player, floorID, p.region, v, p)
 	movementAreas := projectMovementAreas(ss, scene, floorID, p.region, player, areas)
 	p.delivery++
 	message := map[string]any{
@@ -276,6 +276,7 @@ func (s *Server) refreshObservedProjectionAt(ss *Session, scene *Scene, p *peer,
 
 func projectInitiativeForPeer(ss *Session, scene *Scene, p *peer, player bool, v *peerVision) initiativeView {
 	out := projectInitiative(ss, scene, player)
+	out.Window = ss.turnWindow(scene, p)
 	out.TurnActions = turnActionViews(ss, scene, p)
 	out.Maneuver = projectManeuver(ss, scene, p, v)
 	out.Preparations = projectPreparations(ss, scene, p)

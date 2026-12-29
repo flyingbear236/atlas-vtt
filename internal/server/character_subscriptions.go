@@ -371,7 +371,7 @@ type timedEffectView struct {
 // Source bindings may contain hidden characters or consumed items. Resolve only
 // sources the viewer can access; never expose captured fields or hidden area IDs.
 func timedEffectSourceName(session *Session, member *Member, registry EffectiveRegistry, instance CharacterInstance, e TimedEffect) string {
-	if e.AreaID != "" || e.OriginAreaID != "" {
+	if e.AreaID != "" || e.OriginAreaID != "" || e.MovementLink != nil && e.MovementLink.AreaID != "" {
 		return "Область на карте"
 	}
 	if !memberCanAccessCharacter(session, member, e.Source.CharacterID) {

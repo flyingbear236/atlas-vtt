@@ -28,6 +28,7 @@ type areaMember struct {
 // Only the server stores this list. Done indexes the next member. A manual
 // selection moves the chosen member to the front of the remaining suffix.
 type areaRoster struct {
+	Radius  float64      `json:"radius,omitempty"`
 	Targets []areaMember `json:"targets"`
 	Count   int          `json:"count"`
 }
@@ -185,6 +186,9 @@ func (r *actionExecution) selectArea(call *actionCall, req ActionExecutionReques
 	})
 	count := min(limit, len(found))
 	if count == 0 && (plan.targetAccess != targetVisible || s.visibleOnly) {
+		if call.target == "choose" {
+			return nil, fmt.Errorf("В области нет доступных целей")
+		}
 		return nil, errActionTargetRejected
 	}
 	if call.target == "choose" {
@@ -216,6 +220,9 @@ func (r *actionExecution) selectArea(call *actionCall, req ActionExecutionReques
 		found = found[:count]
 	}
 	roster := &areaRoster{Count: count, Targets: make([]areaMember, len(found))}
+	if call.target == "choose" {
+		roster.Radius = radius
+	}
 	for i, t := range found {
 		roster.Targets[i] = t.areaMember
 	}
@@ -264,6 +271,13 @@ func (r *compoundExecution) advanceAreaChild(req ActionExecutionRequest, previou
 	if req.Target == nil || t.ID == "" || t.Opacity <= 0 || t.CharacterInstanceID != req.Target.CharacterID || tokenFloorID(a.scene, t) != tokenFloorID(a.scene, actor) ||
 		!a.session.acceptsSpatial(a.scene, t.CharacterInstanceID) || call.area.visibleOnly && !a.seesTargetToken(t) {
 		return ActionExecutionResult{}, errActionTargetRejected
+	}
+	if previous == nil && call.target == "choose" && frame.parent.Area.Radius > 0 {
+		s := call.area
+		area := AreaEffect{AreaSpatial: s.AreaSpatial, areaForm: s.areaForm, FloorID: tokenFloorID(a.scene, actor), RadiusMeters: frame.parent.Area.Radius}
+		if area.place(auraPoint(actor), frame.parent.Request.Point) != nil || !area.contains(a.scene, t, a.session.Ruleset.obstaclePlan) {
+			return ActionExecutionResult{}, errActionTargetRejected
+		}
 	}
 	// Independent calls have the usual per-action limits. Only an unfinished
 	// branch survives a pause. Never append its outcomes to the public parent.

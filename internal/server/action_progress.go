@@ -257,6 +257,9 @@ func (s *Server) prepareProgressStep(session *Session, p *peer, c Command, strea
 		}
 		return s.interruptActionProgress(session, progress, p.member, c.Seq, stream, digest, "Отменено", "cancelled"), nil
 	}
+	if at := session.Ruleset.actionPlans[request.ActionID].turnAt; request.TurnID != "" && (!session.validTurnOption(a.scene, request, at) || !memberCanControlToken(session.Members[progress.OwnerID], a.scene.Tokens[request.ActorTokenID]) || !session.turnSourceGranted(request)) {
+		return s.interruptActionProgress(session, progress, p.member, c.Seq, stream, digest, errTurnActionUnavailable.Error(), "interrupted"), nil
+	}
 	if reason := compoundContextInvalid(session, progress, time.Now()); reason != "" {
 		return s.interruptActionProgress(session, progress, p.member, c.Seq, stream, digest, reason, "interrupted"), nil
 	}
@@ -381,6 +384,11 @@ func (s *Server) expireSessionActions(session *Session, now time.Time) {
 	}
 	var changes *changeBuilder
 	var commits []*actionCommit
+	rollback := func() {
+		for i := len(commits) - 1; i >= 0; i-- {
+			commits[i].rollback(session)
+		}
+	}
 	for _, current := range session.PendingActions {
 		if session.Scenes[current.SceneID] != nil && session.sceneMode(current.SceneID) == frozenTime {
 			continue
@@ -394,6 +402,15 @@ func (s *Server) expireSessionActions(session *Session, now time.Time) {
 			}
 			commit.apply(session)
 			commits = append(commits, commit)
+			// A timeout after rolling or paying consumes the offer just like
+			// an explicit interruption. Keep it in the same history entry.
+			if current.Request.TurnID != "" && changes != nil && changes.set.RootActionID == current.ID {
+				if err := commit.finishTurnAction(session, Command{SceneID: current.SceneID, at: now}); err != nil {
+					rollback()
+					return
+				}
+				changes.action(session, commit)
+			}
 		}
 	}
 	if len(commits) == 0 {
@@ -402,9 +419,7 @@ func (s *Server) expireSessionActions(session *Session, now time.Time) {
 	dirty := s.dirty
 	s.dirty = true
 	if err := changes.save(s, session); err != nil {
-		for i := len(commits) - 1; i >= 0; i-- {
-			commits[i].rollback(session)
-		}
+		rollback()
 		s.dirty = dirty
 		return
 	}

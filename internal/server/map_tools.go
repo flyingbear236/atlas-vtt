@@ -67,6 +67,7 @@ func turnPosition(scene *Scene, t Token) initiativePosition {
 }
 
 type initiativeView struct {
+	Window             *turnWindowView         `json:"window,omitempty"`
 	Cycles             bool                    `json:"cycles,omitempty"`
 	Rolling            bool                    `json:"rolling,omitempty"`
 	Events             []rulesetEventView      `json:"events,omitempty"`
@@ -586,6 +587,8 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 	if edges.advance || cmd.Operation == "start" || cmd.Operation == "end" {
 		next.TurnID = id()
 		next.TurnActions = nil
+		next.TurnUsed, next.HasTurnEnd = nil, false
+		next.Window, next.WindowVersion, next.WindowDeadline = "", 0, 0
 	}
 	if ss.CombatSceneID != scene.ID || next.Active == "" {
 		next.TurnID = ""
@@ -594,11 +597,7 @@ func (b *effectClockBatch) initiative(scene *Scene, cmd *maptools.InitiativeComm
 		return old, err
 	}
 	if edges.turnStart != "" && ss.CombatSceneID == scene.ID {
-		offers, err := ss.openTurnActions(scene, scene.Tokens[edges.turnStart])
-		if err != nil {
-			return old, err
-		}
-		next.TurnActions = offers
+		ss.openTurnActions(scene, scene.Tokens[edges.turnStart], &next)
 	}
 	if !maptools.ValidInitiative(next) {
 		return old, fmt.Errorf("превышен предел трекера")

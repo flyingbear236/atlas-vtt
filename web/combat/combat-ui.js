@@ -53,8 +53,8 @@ export function preparationResourcePreview(quote,reserve=false,modeID=''){
  return [...totals].map(([id,cost])=>({id,cost,allowed}));
 }
 export class CombatHUD {
- constructor({getState,isGM,complete,endCombat,focusActor}){
-  Object.assign(this,{getState,isGM});this.root=el('section','combat-hud');this.root.hidden=true;this.root.setAttribute('aria-label','Пошаговый режим');
+ constructor({getState,isGM,complete,useOption,endCombat,focusActor}){
+  Object.assign(this,{getState,isGM,complete,useOption});this.root=el('section','combat-hud');this.root.hidden=true;this.root.setAttribute('aria-label','Пошаговый режим');
   this.heading=el('div','combat-hud-heading');this.heading.setAttribute('aria-live','polite');
   this.mode=el('strong','combat-hud-mode');this.turn=el('span','combat-hud-turn');this.status=el('span','combat-hud-status');this.heading.append(this.mode,this.turn,this.status);
   this.find=button('Найти на карте',()=>focusActor({tokenId:getState()?.initiative?.active}));
@@ -62,11 +62,12 @@ export class CombatHUD {
   this.resourceRows=new Map();this.resources=el('div','combat-hud-resources');this.resources.tabIndex=0;this.resources.setAttribute('aria-label','Боевые ресурсы');
   this.dots=el('div','combat-hud-dots');this.prev=button('‹',()=>this.showPage(this.page-1));this.next=button('›',()=>this.showPage(this.page+1));this.prev.title='Предыдущая страница';this.next.title='Следующая страница';
   this.nav=el('div','combat-hud-nav');this.nav.append(this.prev,this.dots,this.next);this.resourceBox=el('div','combat-hud-resource-box');this.resourceBox.append(this.resources,this.nav);
-  this.end=button('Завершить ход',complete);this.end.className='combat-hud-end';this.end.title='Завершить ход (Enter)';
+  this.end=button('Завершить ход',()=>complete());this.end.className='combat-hud-end';this.end.title='Завершить ход (Enter)';
   this.finish=button('Завершить бой',endCombat);this.finish.className='combat-hud-finish';this.finish.hidden=true;
   this.actionBox=el('div','combat-hud-actions');this.actionBox.append(this.end,this.finish);
   this.toggle=button('⌃ Свернуть',()=>this.collapse(!this.collapsed));this.toggle.className='combat-hud-toggle';this.toggle.setAttribute('aria-expanded','true');
   this.side=el('div','combat-hud-side');this.prepared=el('div','combat-hud-prepared');this.prepared.hidden=true;this.side.append(this.prepared);
+  this.options=el('div','combat-hud-options');this.options.hidden=true;this.options.setAttribute('aria-live','polite');this.side.append(this.options);
   this.root.append(this.heading,this.resourceBox,this.actionBox,this.toggle,this.side);
   document.getElementById('combatHudAnchor').append(this.root);
   this.page=0;this.pageCount=0;this.preparation=[];this.previewRows=[];this.collapsed=false;
@@ -94,7 +95,7 @@ export class CombatHUD {
   if(!was){this.stopIntro();this.scene=scene;this.battleActive=true;this.collapse(false);this.page=0;}
   const waiting=waitingForCombatants(v),checkRequired=v.turnActions?.some(p=>p.blocksTurn);
   const cycleReason=gm?cycleBlock(v):v.rolling&&checkRequired&&!v.turnActions[0].canContinue?'Бросок недоступен · см. карточку':'';
-  const key=JSON.stringify([scene,waiting,checkRequired,v.rolling,cycleReason,v.turnId,v.round,v.active,active?.name,hud,gm,pending,!!v.maneuver,unit]);if(key===this.key&&!this.root.hidden)return;this.key=key;this.root.hidden=false;
+  const key=JSON.stringify([scene,waiting,checkRequired,v.rolling,cycleReason,v.window,v.turnId,v.round,v.active,active?.name,hud,gm,pending,!!v.maneuver,unit]);if(key===this.key&&!this.root.hidden)return;this.key=key;this.root.hidden=false;
   this.root.classList.toggle('is-own-turn',own);this.root.classList.toggle('waiting',waiting||!!v.rolling);
   this.mode.textContent=waiting?'Бой':`Бой · раунд ${v.round||1}`;
   this.turn.textContent=v.rolling?cycleReason||(gm?'Проверьте порядок ходов':checkRequired?'Бросьте инициативу':'Инициатива · ждём начала раунда'):waiting?'Ведущий добавляет токены в бой':own&&!gm?`Твой ход${active?.name?' · '+active.name:''}`:active?`Ход: ${active.name||'Персонаж'}`:gm?'Нет активного участника':'Ход другого участника';
@@ -108,6 +109,22 @@ export class CombatHUD {
   }
   this.resourceBox.hidden=!pages.length;this.nav.hidden=pages.length<2;this.dots.replaceChildren(...pages.map((_,i)=>{const dot=button('',()=>this.showPage(i));dot.title=`Страница ${i+1} из ${pages.length}`;dot.setAttribute('aria-label',dot.title);return dot;}));this.showPage(this.page,false);
   this.end.hidden=!(hud.canEnd||gm&&v.entries?.length);this.end.disabled=pending||!!v.maneuver||!!checkRequired;this.end.title=checkRequired?'Перед завершением хода выполните обязательную проверку':'Завершить ход (Enter)';this.end.textContent=pending?'Завершение…':checkRequired?'Требуется проверка':'Завершить ход';
+  const offer=v.window,ending=offer?.at==='turn_end';
+  this.options.hidden=!offer;this.options.replaceChildren();
+  if(offer){
+   this.collapse(false);
+   if(ending){this.end.disabled=true;this.end.textContent='Выберите действие';this.end.title='Завершение хода';}
+   this.options.append(el('strong','',ending?'В конце хода':'До первого действия или перемещения'));
+   for(const option of offer.options||[]){
+    const costs=option.costs?.map(c=>c.amount+' '+c.name).join(', ');
+    const use=button(option.name+(costs?' · '+costs:''),()=>this.useOption(option,v.turnId,offer.version));
+    use.dataset.action=option.actionId;use.disabled=pending||!!checkRequired;this.options.append(use);
+   }
+   if(ending){
+    const skip=button('Завершить без остальных',()=>this.complete(offer.version,v.turnId));
+    skip.className='turn-skip';skip.disabled=pending;this.options.append(skip);
+   }
+  }
   if(v.rolling){
    this.end.disabled=pending||!!v.maneuver||!!cycleReason;
    this.end.textContent=cycleReason?'Инициатива':'Начать раунд';

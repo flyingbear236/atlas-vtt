@@ -280,6 +280,45 @@ func TestAuraRolesStaticAreasAndProjection(t *testing.T) {
 	}
 }
 
+func TestAuraRejectPermanentReset(t *testing.T) {
+	for _, stat := range []string{"strength", "speed", "permanent", "unused"} {
+		read := stat
+		if stat == "unused" {
+			read = "strength"
+		}
+		src := `
+[stat.strength]
+default=10
+[stat.speed]
+default=30
+[stat.permanent]
+default=0
+[stat.unused]
+default=0
+allow_aura_reset=true
+[action.check]
+call_only=true
+target="self"
+roll="1d20 + stat.` + read + `"
+apply={path="actor.stat.` + stat + `.base", formula="0"}
+[action.cast]
+target="self"
+area.shape="circle"
+area.radius={formula="6",unit="m"}
+area.duration=-1
+area.aura={trigger="enter",action="action.check"}
+`
+		if _, err := ParseRulesetTOML([]byte(src)); err == nil || !strings.Contains(err.Error(), "Действие ауры check") {
+			t.Errorf("%s: expected unsafe aura write rejection, got %v", stat, err)
+		}
+	}
+	for _, fields := range []string{"default=10", "default=0\nresource=true", "default=false", "default={formula='0'}"} {
+		if _, err := ParseRulesetTOML([]byte("[stat.test]\nallow_aura_reset=true\n" + fields)); err == nil || !strings.Contains(err.Error(), "allow_aura_reset") {
+			t.Errorf("unsafe reset opt-in %s: %v", fields, err)
+		}
+	}
+}
+
 func TestAuraRulesetAutomaticAction(t *testing.T) {
 	const raw = `
 [stat.hp]

@@ -935,6 +935,9 @@ func (m *combatManeuver) offerReaction(scene *Scene, ss *Session, p preparedActi
 
 func (b *effectClockBatch) offerBoundaryReactions(scene *Scene, at Token) bool {
 	m := b.maneuver
+	if len(m.ReactionBoundary) == 0 || at.ID == "" {
+		return false
+	}
 	// The current prefix is not yet committed to the scene map. Use the same
 	// pose for all rule checks, and restore it before the outer transaction.
 	old := scene.Tokens[at.ID]
@@ -1037,6 +1040,10 @@ func (b *effectClockBatch) runReactionFrame(scene *Scene, s *Server, f reactionF
 	b.captureActionImpact(batchImpactEvent{id: entry.ExecutionID, actor: result.Actor.CharacterID, target: target, fraction: fraction, attack: commit.attack}, impacted)
 	if result.progress != nil && result.progress.Status == "waiting" {
 		return result.progress, nil
+	}
+	if !f.Reaction && b.maneuver.Phase == "action" && scene.Initiative.Active == f.Request.ActorTokenID && scene.Initiative.Window != "" {
+		b.ss.consumeTurnOption(&scene.Initiative, f.Request.ActionID)
+		b.maneuver.EndTurnAfterChecks = scene.Initiative.Window == "turn_end"
 	}
 	return nil, nil
 }

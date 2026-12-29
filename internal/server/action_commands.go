@@ -308,6 +308,8 @@ func actionHistoryPageForPeer(session *Session, p *peer, beforeRevision uint64) 
 // Executor replacements are detached, validated drafts. Keep the original
 // instance values until the atomic session rename succeeds.
 type actionCommit struct {
+	turnClock                                                                                      *effectClockBatch
+	turnRevision, turnCharacterRevision                                                            uint64
 	initiativeToken                                                                                string
 	movement                                                                                       *ruleMovementCommit
 	turnAction                                                                                     *maptools.TurnAction
@@ -386,6 +388,18 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 	}
 
 	var turnAction *maptools.TurnAction
+	if plan.turnAt != "" {
+		if !session.validTurnOption(a.scene, req, plan.turnAt) || !peerCanControlToken(p, a.scene.Tokens[req.ActorTokenID]) || peerUsesPlayerProjection(p) && a.scene.Tokens[req.ActorTokenID].Hidden {
+			return nil, errTurnActionUnavailable
+		}
+		if req.AreaID != "" && peerUsesPlayerProjection(p) {
+			if area, ok := findAura(a.scene, req.AreaID); !ok || !area.Visible {
+				return nil, errTurnActionUnavailable
+			}
+		}
+	} else if req.TurnID != "" || req.TurnVersion != 0 || a.scene != nil && a.scene.Initiative.Window == "turn_end" && plan.turnPrompt == "" {
+		return nil, errTurnActionUnavailable
+	}
 	if plan.turnPrompt == "reminder" && !peerCanReadTrace(p) {
 		return nil, errActionGMOnly
 	}
@@ -724,7 +738,7 @@ func (s *Server) actionCommitFromResult(session *Session, a actionAudience, c Co
 	}
 	if result.Plan != nil && result.Plan.movement != nil {
 		var sight *maneuverSight
-		if result.Plan.movement.cause.Kind != "place" {
+		if result.Plan.movement.cause.Kind != "place" && result.Plan.movement.cause.AreaID == "" {
 			sight = s.newManeuverSight(session, a.scene, result.Plan.movement.path.From)
 		}
 		commit.movement = &ruleMovementCommit{server: s, sight: sight, clock: &effectClockBatch{ss: session, clockTime: c.at, sight: sight}}
@@ -908,17 +922,25 @@ func (m *actionCommit) resolveAutomaticDefense(session *Session, s *Server) erro
 	m.deferredCharacterRevision = session.CharacterRevision
 	m.deferredActionRevision = session.ActionRevision
 	m.deferredRollRevision = session.RollRevision
+	if scene.Initiative.Window != "" {
+		m.turnScene, m.previousInitiative = scene, scene.Initiative
+	}
 	b := &effectClockBatch{ss: session, maneuver: m.deferred, clockTime: time.Now()}
 	m.deferredBatch = b
 	if _, err := b.autoPrepared(scene, s, scene.Tokens[m.deferred.Path.From.ID]); err != nil {
 		return err
+	}
+	if b.maneuver != nil && b.maneuver.EndTurnAfterChecks && b.maneuver.Wait == nil {
+		if err := b.endPreparedTurn(scene); err != nil {
+			return err
+		}
 	}
 	b.commitManeuverChecks()
 	if len(b.changed) > 0 {
 		session.CharacterRevision++
 	}
 	b.reactionNotices = append(b.reactionNotices, prunePreparations(session, scene)...)
-	if b.maneuver.Wait == nil && !b.maneuver.Choice {
+	if b.maneuver == nil || b.maneuver.Wait == nil && !b.maneuver.Choice {
 		scene.Maneuver = nil
 	} else {
 		scene.Maneuver = b.maneuver
@@ -934,12 +956,23 @@ func (m *actionCommit) reconcileAreas(session *Session) error {
 			return errRuleMovement
 		}
 	}
-	if m.plan == nil || len(m.plan.areas) == 0 && len(m.plan.doors) == 0 {
+	for id, old := range m.previous {
+		if lostGroup(old, session.CharacterInstances[id]) {
+			m.areaClock = &effectClockBatch{ss: session, clockTime: time.Now()}
+			if err := m.areaClock.removeOrphanCenters(); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	if m.plan == nil || len(m.plan.areas) == 0 && len(m.plan.doors) == 0 && m.areaClock == nil {
 		return nil
 	}
 	now := time.Now()
-	m.areaClock = &effectClockBatch{ss: session, clockTime: now}
-	if err := m.areaClock.reconcileAreaModifiers(false); err != nil {
+	if m.areaClock == nil {
+		m.areaClock = &effectClockBatch{ss: session, clockTime: now}
+	}
+	if err := m.areaClock.reconcileAreaModifiers(m.areaClock.areaMembershipChanged); err != nil {
 		return err
 	}
 	session.areaModifiersDirty = false
@@ -950,6 +983,12 @@ func (m *actionCommit) reconcileAreas(session *Session) error {
 }
 
 func (m *actionCommit) rollback(session *Session) {
+	if m.turnClock != nil {
+		m.turnClock.rollback()
+		session.CharacterRevision = m.turnCharacterRevision
+		m.turnScene.Maneuver = nil
+		session.ActionRevision = m.turnRevision
+	}
 	if m.movement != nil {
 		m.movement.rollback(session)
 	}
@@ -1010,6 +1049,9 @@ func (m *actionCommit) rollback(session *Session) {
 }
 
 func (s *Server) publishAction(session *Session, m *actionCommit) {
+	if m.turnClock != nil {
+		m.turnClock.publish(s, time.Now())
+	}
 	publishReactionNotices(s, session, m.reactionNotices)
 	if m.deferred != nil {
 		s.publishMapState(session, m.deferredScene)
@@ -1187,7 +1229,7 @@ func (s *Server) publishAction(session *Session, m *actionCommit) {
 		s.publishCharacterDisplayChanged(session, displays, m.entry.ExecutionID)
 		s.refreshCharacterWatches(session, m.changed, false, m.entry.ExecutionID)
 	}
-	if sc := session.Scenes[session.CombatSceneID]; sc != nil && (m.turnScene != nil || sc.Initiative.Rolling && len(m.changed) != 0 || len(sc.Initiative.TurnActions) != 0 && hasCharacterChange(m.changed, sc.Tokens[sc.Initiative.Active].CharacterInstanceID)) {
+	if sc := session.Scenes[session.CombatSceneID]; sc != nil && (m.turnScene != nil || sc.Initiative.Rolling && len(m.changed) != 0 || (sc.Initiative.Window != "" || len(sc.Initiative.TurnActions) != 0) && hasCharacterChange(m.changed, sc.Tokens[sc.Initiative.Active].CharacterInstanceID)) {
 		s.publishMapState(session, sc)
 	}
 	if m.progress != nil {

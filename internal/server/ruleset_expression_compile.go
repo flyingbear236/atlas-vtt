@@ -27,6 +27,7 @@ type expressionSite struct {
 	writePath          string
 	results            map[string]exprType
 	workflowRoll       bool
+	periodicImpact     bool
 	rollLocal          bool
 }
 
@@ -176,7 +177,7 @@ func (s *RulesetSnapshot) compileExpressions() error {
 				if fields.Values()["kind"] == "periodic" {
 					a := fields.Values()["apply"].(map[string]any)
 					path, _ := rulesource.ParsePath(a["path"].(string))
-					c.sites[owner+".apply.formula"] = expressionSite{kind: "periodic", owner: owner, field: "apply.formula", source: a["formula"].(string), writePath: rulesource.Path(path), selector: "self", expected: exprDynamic}
+					c.sites[owner+".apply.formula"] = expressionSite{kind: "periodic", owner: owner, field: "apply.formula", source: a["formula"].(string), writePath: rulesource.Path(path), selector: "self", expected: exprDynamic, periodicImpact: fields.Values()["impact"] != nil}
 					break
 				}
 				targets, _ := rulesource.Strings(fields.Values()["target"], "target", true)
@@ -485,7 +486,7 @@ func (s *RulesetSnapshot) compileExpressions() error {
 	s.exitRadius = 0
 	s.hasTurnPrompts = false
 	for id, a := range actions {
-		s.hasTurnPrompts = s.hasTurnPrompts || a.turnPrompt != "" && a.turnPrompt != "initiative"
+		s.hasTurnPrompts = s.hasTurnPrompts || a.turnAt != "" || a.turnPrompt != "" && a.turnPrompt != "initiative"
 		if r := a.reaction; r != nil && r.Trigger == "before_exit" {
 			s.exitRadius = max(s.exitRadius, r.Radius)
 		}
@@ -689,7 +690,7 @@ func (c *expressionCompiler) compile(key string) (*Expression, error) {
 	c.level++
 	defer func() { delete(c.visiting, key); c.level-- }()
 	site := c.sites[key]
-	random := site.workflowRoll || site.kind == "action" && (site.field == "roll" || strings.HasPrefix(site.field, "outcomes.") && strings.HasSuffix(site.field, ".when") || site.writePath != "" || strings.HasPrefix(site.field, "var."))
+	random := site.workflowRoll || site.periodicImpact || site.kind == "action" && (site.field == "roll" || strings.HasPrefix(site.field, "outcomes.") && strings.HasSuffix(site.field, ".when") || site.writePath != "" || strings.HasPrefix(site.field, "var."))
 	root, err := parseExpression(site.source)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", key, err)
@@ -861,7 +862,7 @@ func (c *expressionCompiler) resolve(site expressionSite, p []string, targetType
 	if read, ok := addressedEffectRead(p); ok {
 		self := p[0] == "actor" && read.from == "any"
 		if !self && (site.selector != "select(character)" || site.beforeTarget) ||
-			site.kind != "targetAdmission" && site.kind != "workflow" && site.kind != "action" ||
+			site.kind != "targetAdmission" && site.kind != "workflow" && site.kind != "action" && !(self && site.kind == "actionMode" && site.expected == exprBool) ||
 			read.from == "from_source" && site.noSource || c.effects[read.effectID] == nil {
 			return "", fmt.Errorf("unavailable addressed effect %q", address)
 		}

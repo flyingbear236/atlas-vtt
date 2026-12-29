@@ -1057,6 +1057,17 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		if err == nil {
 			err = mutation.stageTokenClock(command.at)
 		}
+		if err == nil {
+			for cid, old := range mutation.instances {
+				if lostGroup(old.instance, session.CharacterInstances[cid]) {
+					if mutation.tokenClock == nil {
+						mutation.tokenClock = &effectClockBatch{ss: session, clockTime: command.at}
+					}
+					err = mutation.tokenClock.removeOrphanCenters()
+					break
+				}
+			}
+		}
 		if err != nil {
 			issue = err.Error()
 			if special {
@@ -1134,7 +1145,7 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 	s.dirty = true
 	var beforeTurn maptools.InitiativeState
 	turnScene := session.Scenes[session.CombatSceneID]
-	refreshPrompt := issue == "" && turnScene != nil && len(turnScene.Initiative.TurnActions) != 0 &&
+	refreshPrompt := issue == "" && turnScene != nil && (turnScene.Initiative.Window != "" || len(turnScene.Initiative.TurnActions) != 0) &&
 		(mutation.registryChanged || hasCharacterChange(mutation.changedCharacters, turnScene.Tokens[turnScene.Initiative.Active].CharacterInstanceID))
 	if refreshPrompt {
 		beforeTurn = turnScene.Initiative
@@ -1147,6 +1158,11 @@ func (s *Server) characterCommand(session *Session, peer *peer, command Command)
 		for characterID, backup := range mutation.instances {
 			changes.game = true
 			changes.character(backup.instance, session.CharacterInstances[characterID])
+		}
+		if mutation.tokenClock != nil {
+			before := newActionChangeBefore()
+			before.includeClock(mutation.tokenClock)
+			before.record(changes, session)
 		}
 	}
 	if err := changes.save(s, session); err != nil {

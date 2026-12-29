@@ -21,6 +21,10 @@ type ActionExecutionRequest struct {
 	ActorTokenID  string             `json:"actorTokenId,omitempty"`
 	TargetTokenID string             `json:"targetTokenId,omitempty"`
 	Point         *ActionMapPoint    `json:"point,omitempty"`
+	AreaID        string             `json:"areaId,omitempty"`
+	AreaRevision  uint64             `json:"areaRevision,omitempty"`
+	TurnID        string             `json:"turnId,omitempty"`
+	TurnVersion   uint64             `json:"turnVersion,omitempty"`
 	ModeID        string             `json:"modeId,omitempty"`
 }
 
@@ -76,6 +80,7 @@ type ActionExecutionIssue struct {
 }
 
 type actionExecution struct {
+	paidMovement          bool
 	request               ActionExecutionRequest
 	neighbor              *actionNeighbor
 	targetSources         []ActionSource
@@ -162,7 +167,7 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 	if err := run.checkTargetAdmission(action); err != nil {
 		return run.failure("target", err)
 	}
-	if action.movementLink || action.linkRelease {
+	if (action.movementLink || action.linkRelease) && (call == nil || call.aura == nil) {
 		if err := run.checkActionLinks(session.Scenes[sceneID], action, req); err != nil {
 			return run.failure("target", err)
 		}
@@ -378,7 +383,16 @@ func (r *actionExecution) consequences(prefix string, block actionConsequences) 
 		if r.missingOptionalTarget {
 			return prefix + "remove_effect", fmt.Errorf("remove_effect requires a selected character")
 		}
-		if block.removeLink {
+		if block.removeAny {
+			r.clearTimedEffects(r.result.Actor.CharacterID, func(e TimedEffect) bool {
+				return e.EffectID == block.removeEffect && e.AreaID == "" && !e.Permanent
+			})
+		} else if block.removeLink && r.callContext != nil && r.callContext.aura != nil {
+			ev := r.callContext.aura
+			r.clearTimedEffects(ev.Target.CharacterInstanceID, func(e TimedEffect) bool {
+				return e.EffectID == block.removeEffect && e.MovementLink != nil && e.MovementLink.AreaID == ev.AreaID
+			})
+		} else if block.removeLink {
 			e, err := r.followRelease(r.session.Scenes[r.plan.SceneID], r.request, block.removeEffect)
 			if err != nil {
 				return prefix + "remove_effect", err
@@ -402,7 +416,7 @@ func (r *actionExecution) consequences(prefix string, block actionConsequences) 
 		}
 	}
 	if block.area != nil {
-		if err := r.createArea(block.area, prefix); err != nil {
+		if err := r.createArea(block.area, prefix, block.grant); err != nil {
 			return prefix + "area", err
 		}
 	}
@@ -483,7 +497,7 @@ func (r *actionExecution) prepare(session *Session, sceneID string, member *Memb
 		}
 		return fmt.Errorf("unknown v0.4 action %q", req.ActionID)
 	}
-	if plan.turnPrompt == "initiative" && !req.cycleRoll {
+	if plan.turnAt != "" && !r.paidMovement && !session.validTurnOption(scene, req, plan.turnAt) || plan.turnPrompt == "initiative" && !req.cycleRoll {
 		return errTurnActionUnavailable
 	}
 	plan = r.callContext.executionPlan(session, req.ActionID)

@@ -543,6 +543,9 @@ func (s *Server) diceCommand(session *Session, peer *peer, command Command) (com
 			if err = action.resolveAutomaticDefense(session, s); err == nil {
 				err = action.reconcileAreas(session)
 			}
+			if err == nil {
+				err = action.finishTurnAction(session, command)
+			}
 			if err != nil {
 				action.rollback(session)
 				session.RollRevision = oldRevision

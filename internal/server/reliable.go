@@ -567,6 +567,10 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	maneuverStops := []maneuverStop(nil)
 	switch c.Type {
 	case "prepareReaction", "cancelReaction":
+		if c.Type == "prepareReaction" && scene.Initiative.Window == "turn_end" {
+			issue = errTurnActionUnavailable.Error()
+			break
+		}
 		moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now()}
 		if err := moveEffects.prepareReaction(scene, p, c); err != nil {
 			issue = err.Error()
@@ -580,7 +584,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			issue = wallEditPause
 			break
 		}
-		sight = s.newManeuverSight(ss, scene, old)
+		if old.ID != "" {
+			sight = s.newManeuverSight(ss, scene, old)
+		}
 		moveEffects = &effectClockBatch{ss: ss, clockTime: time.Now(), sight: sight}
 		next, err := moveEffects.answerManeuverWithServer(scene, p, c, s.rollService.rng, s)
 		if m := moveEffects.maneuver; err == nil && m != nil && m.EndTurnAfterChecks && m.Wait == nil {
@@ -636,6 +642,10 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			sight.record(ss, scene, auraPath{old, t}, 0, 1)
 		}
 	case "move", "final", "combatMove":
+		if c.Type == "combatMove" && scene.Initiative.Window == "turn_end" {
+			issue = errTurnActionUnavailable.Error()
+			break
+		}
 		if scene.wallEditors > 0 {
 			issue = wallEditPause
 			break
@@ -1178,10 +1188,19 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 	var collectedCharacter CharacterInstance
 	collectedCharacterExists := false
 	if issue == "" {
+		if scene.Initiative.Window == "turn_start" && old.ID == scene.Initiative.Active && t.ID == old.ID {
+			walking := c.Type == "combatMove" || c.Type == "maneuverAnswer" && oldManeuver != nil && oldManeuver.Cause == nil && oldManeuver.Phase == ""
+			paid := updatedCharacterID != "" || moveEffects != nil && moveEffects.maneuver != nil && moveEffects.maneuver.Paid > 0
+			if walking && (auraPoint(old) != auraPoint(t) || paid && headingChange(old.LookAngle, t.LookAngle) > 0 && paidTurns(ss, scene)) {
+				scene.Initiative.Window = ""
+			}
+		}
 		if kind == "delete" {
 			delete(scene.Tokens, t.ID)
 			if scene.Initiative.Active == t.ID {
 				scene.Initiative.TurnActions = nil
+				scene.Initiative.TurnUsed, scene.Initiative.HasTurnEnd = nil, false
+				scene.Initiative.Window = ""
 			}
 			changed = true
 		} else if t.ID != "" && (!exists || !tokensEqual(t, old)) {
@@ -1239,6 +1258,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 		if (characterStateChanged || maneuverChanged) && !changed {
 			scene.Revision++
+			if moveEffects != nil {
+				moveEffects.followers.stampRevision()
+			}
 			s.dirty = true
 			changed = true
 		}
@@ -1525,6 +1547,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			if moveEffects != nil {
 				moveEffects.followers.publish(s, ss, registry, c.at)
 			}
+		} else if moveEffects != nil && len(moveEffects.followers.poses) > 0 {
+			registry, _ := moveEffects.areaRegistry()
+			moveEffects.followers.publish(s, ss, registry, c.at)
 		}
 		if maneuverChanged {
 			s.publishManeuverState(ss, scene, t, maneuverStops)
@@ -1560,7 +1585,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			s.expireSessionActions(ss, time.Now())
 			s.syncSceneChecks(ss, sceneID)
 		}
-		if (c.Type == "combatMove" && ss.MovementPolicy.SingleSegment) || (ss.CombatSceneID == scene.ID && characterWatchChanged && initiativeContains(scene, t.ID)) {
+		if c.Type == "combatMove" && (ss.MovementPolicy.SingleSegment || oldInitiative.Window != scene.Initiative.Window) || (ss.CombatSceneID == scene.ID && characterWatchChanged && initiativeContains(scene, t.ID)) {
 			s.publishMapState(ss, scene)
 		}
 		if updatedCharacterID != "" {

@@ -173,6 +173,9 @@
 #app:has(.combat-hud-side .character-action-target-prompt:not([hidden])) #board{cursor:crosshair}
 .combat-hud-side:has(>.character-action-target-prompt:not([hidden]))>.combat-hud-prepared{display:none}
 .combat-hud-side:not(:has(>:not([hidden]))){display:none}
+.combat-hud-options{display:grid;gap:4px;padding:8px;background:var(--panel);border:1px solid var(--accent-border);border-radius:8px;font-size:12px;line-height:1.35;box-shadow:0 6px 20px var(--shadow-ink)}
+.combat-hud-options button{padding:5px 8px;white-space:normal;overflow-wrap:anywhere;text-align:left;height:auto;font-size:12px}
+.combat-hud-options .turn-skip{color:var(--muted);margin-top:3px}
 
 
 .combat-hud-resource.movement-preview .combat-hud-fill{background:var(--accent)}

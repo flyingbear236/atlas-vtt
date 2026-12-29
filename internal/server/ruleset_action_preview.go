@@ -10,6 +10,12 @@ import (
 	"planar/internal/rulesource"
 )
 
+// Access-only lists don't certify distance. Never send the predicate itself.
+func (a compiledAction) admissionPreview(actor CharacterInstance) (list, checksRange bool) {
+	list = a.needsAdmissionList(actor)
+	return list, list && a.targetWhen != nil && a.rangeLimit != nil
+}
+
 // ActionPreview describes the known parts of a roll without throwing dice or
 // applying its consequences. Previews are projected from the same actor state
 // as the character sheet, so changing equipment requires no dependency index.
@@ -394,10 +400,8 @@ func actionPreviewsForSheet(ruleset RulesetSnapshot, instance CharacterInstance,
 		if !ok {
 			continue
 		}
-		checkTargets := action.needsAdmissionList(instance)
-		preview := ActionPreview{ActionID: choice.ActionID, SourceID: choice.SourceID, Staged: len(action.steps) != 0, TargetAdmission: checkTargets}
-		// Access-only lists don't certify distance. Never send the predicate itself.
-		preview.ChecksRange = checkTargets && action.targetWhen != nil && action.rangeLimit != nil
+		preview := ActionPreview{ActionID: choice.ActionID, SourceID: choice.SourceID, Staged: len(action.steps) != 0}
+		preview.TargetAdmission, preview.ChecksRange = action.admissionPreview(instance)
 		bindings := base
 		if action.selector == "self" {
 			bindings = self

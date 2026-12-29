@@ -433,6 +433,17 @@ func (rt *sceneRuntime) removeElement(element SceneElement) {
 func (rt *sceneRuntime) query(region SceneRegion) []Token {
 	x0, x1 := int(math.Floor(region.Left/sceneSpatialCell)), int(math.Floor(region.Right/sceneSpatialCell))
 	y0, y1 := int(math.Floor(region.Top/sceneSpatialCell)), int(math.Floor(region.Bottom/sceneSpatialCell))
+	// Most local sweeps fit in one cell. Its IDs are already unique, and
+	// only the actual matches need space in the result.
+	if x0 == x1 && y0 == y1 {
+		out := []Token{}
+		for id := range rt.buckets[spatialCell{X: x0, Y: y0}] {
+			if token, ok := rt.scene.Tokens[id]; ok && tokenIntersectsRegion(token, region) {
+				out = append(out, token)
+			}
+		}
+		return out
+	}
 	ids := map[string]struct{}{}
 	cellCount := (x1 - x0 + 1) * (y1 - y0 + 1)
 	if cellCount > len(rt.buckets) {
@@ -847,7 +858,7 @@ func (s *Server) snapshotSceneAtFloorProjection(ss *Session, member *Member, sce
 		}
 		floors[key] = floor
 	}
-	areas := projectAreas(ss, scene, playerProjection, floorID, region, vision)
+	areas := areasForPeer(ss, scene, playerProjection, floorID, region, vision, p)
 	movementAreas := projectMovementAreas(ss, scene, floorID, region, playerProjection, areas)
 	snapshot := map[string]any{
 		"type":                  "snapshot",

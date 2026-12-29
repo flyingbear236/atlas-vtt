@@ -248,6 +248,10 @@ func (ss *Session) auraEventsAt(scene *Scene, move *auraPath, reason string, at 
 }
 
 func (ss *Session) appendAuraEventsAt(events []auraEvent, scene *Scene, a AreaEffect, move *auraPath, reason string, at time.Time, inCombat bool) []auraEvent {
+	return ss.appendGroupAuraEvents(events, scene, a, move, reason, at, inCombat, nil)
+}
+
+func (ss *Session) appendGroupAuraEvents(events []auraEvent, scene *Scene, a AreaEffect, move *auraPath, reason string, at time.Time, inCombat bool, group map[string]bool) []auraEvent {
 	if a.Aura == nil || a.Paused || !a.Aura.active(inCombat) {
 		return events
 	}
@@ -281,6 +285,9 @@ func (ss *Session) appendAuraEventsAt(events []auraEvent, scene *Scene, a AreaEf
 		path := auraPath{t, t}
 		if move != nil && move.From.ID == t.ID {
 			path = *move
+		} else if group != nil && group[t.ID] {
+			path.To.X += source.To.X - source.From.X
+			path.To.Y += source.To.Y - source.From.Y
 		}
 		if max(t.X, path.To.X) < bounds.Left || min(t.X, path.To.X) > bounds.Right || max(t.Y, path.To.Y) < bounds.Top || min(t.Y, path.To.Y) > bounds.Bottom {
 			return

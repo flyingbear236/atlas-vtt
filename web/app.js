@@ -3248,6 +3248,66 @@ function turnPromptHint(fields){
  if(fields.turn_prompt==='reminder'&&!isEditorView())return 'Решение отмечает ГМ';
  return state?.initiative?.inCombat?'Ответ в карточке начала хода':'';
 }
+function chooseMovingArea(sceneId,action,selector,targeting,actor){
+ const rule=targeting.movement;
+ const areas=(state.areas||[]).filter(a=>!a.paused&&a.controller===actor?.id&&a.floorId===currentFloorID&&'action.'+a.actionId===rule.area);
+ if(!areas.length)return toast('У персонажа нет доступной области на этом этаже');
+ const pick=area=>{
+  actionTargetPicker.open(sceneId,{...action,areaId:area.id,areaRevision:area.geometryRevision||0},selector,
+   {...targeting,areaColor:area.color,radiusMeters:area.radiusMeters,movement:{...rule,center:{...area.center,floorId:area.floorId},
+    controller:actor.name,distanceLabel:formatMovement(rule.distance_m*1000,settingsOf(state))}});
+  canvas.focus();
+ };
+ mapTools.deactivate();
+ if(areas.length===1)return pick(areas[0]);
+ actionTargetPicker.open(sceneId,action,selector,{modeName:'Укажите центр нужной области',submit:(_,chosen)=>{
+  const distance=a=>Math.hypot(a.center.x-chosen.point.x,a.center.y-chosen.point.y);
+  areas.sort((a,b)=>distance(a)-distance(b));
+  const tied=areas.filter(a=>distance(a)===distance(areas[0]));
+  queueMicrotask(()=>{
+   if(tied.length===1)return pick(tied[0]);
+   closeTokenContextMenu();
+   for(const [i,a] of tied.entries()){
+    const b=document.createElement('button');b.type='button';b.textContent=(a.name||'Область')+' №'+(i+1)+' · '+a.radiusMeters+' м';
+    b.style.borderLeft='5px solid '+a.color;b.onclick=()=>{closeTokenContextMenu();pick(a);};tokenContextMenu.append(b);
+   }
+   Object.assign(tokenContextMenu.style,{left:'10px',top:'20vh'});tokenContextMenu.hidden=false;
+  });
+  return true;
+ }});
+ canvas.focus();
+}
+function openActionTargetPicker(sceneId,action,selector,targeting,preview,modeName,firstRollId,door){
+ const areaNeedsSize=selector==='select(point)'&&targeting.areaForm&&targeting.radiusMeters==null;
+ const admission=preview?.targetAdmission||areaNeedsSize?++nextActionAdmission:undefined;
+ targeting.rangeChecked=preview?.targetRangeChecked;
+ if(admission&&targeting.spatial&&selector==='select(character)')targeting.onAdmissions=()=>targetRecheck(sceneId,action);
+ const submit=firstRollId?(sceneId,chosen)=>enqueueAction(sceneId,chosen,firstRollId):undefined;
+ mapTools.deactivate();
+ if(!actionTargetPicker.open(sceneId,action,selector,{...targeting,required:!!preview?.staged||!!action.turnId,modeName,submit,admission}))return;
+ if(admission&&!send({type:'actionTargets',sceneId,seq:admission,action})){
+  actionTargetPicker.close('send_failed');toast('Действие недоступно');return;
+ }
+ if(door&&selector==='select(door)')actionTargetPicker.chooseDoor(door);else canvas.focus();
+}
+function useTurnOption(option,turnId,turnVersion,firstRollId){
+ const v=state?.initiative;
+ if(v?.turnId!==turnId||v?.window?.version!==turnVersion)return toast('Ход уже изменился');
+ const {characterId,actionId,actorTokenId,modeId,sourceId,selector,movement,rangeMeters,name}=option;
+ const sceneId=state.scene.id,actor=navigationToken(actorTokenId);
+ const action={characterId,actionId,actorTokenId,modeId,sourceId,turnId,turnVersion};
+ actionTargetPicker.close('replaced');
+ if(!selector?.startsWith('select(')){
+  mapTools.deactivate();
+  if(!enqueueAction(sceneId,action,firstRollId))toast('Действие недоступно');
+  return;
+ }
+ if(!actor||actor.floorId!==currentFloorID)return toast('Выберите этаж участника');
+ if((rangeMeters||movement||selector==='select(point)')&&!(settingsOf(state).calibration?.metersPerUnit>0))return toast('Масштаб сцены не задан');
+ const targeting={movement,rangeMeters,spatial:option.spatial,modeName:name};
+ if(movement?.area)return chooseMovingArea(sceneId,action,selector,targeting,actor);
+ openActionTargetPicker(sceneId,action,selector,targeting,option,name,firstRollId);
+}
 function executeRulesetActionChoice(snapshot,choice,mode,firstRollId,objectID,door){
  if(snapshot?.presetMode||directSheetID)return;
  const source=choice.sourceId,sceneId=state?.scene.id;
@@ -3260,6 +3320,11 @@ function executeRulesetActionChoice(snapshot,choice,mode,firstRollId,objectID,do
  if(fields.reaction?.only===true){startReactionPreparation(snapshot,choice,mode,fields.reaction);return;}
  const reject=(message,reason)=>{diag('debug','action.not_started',{scene:sceneId,action:choice.actionId,actor:snapshot.characterId,reason});actionTargetPicker.close('local_rejected');toast(message);};
  const actorToken=actionActorToken(snapshot);if(actorToken)action.actorTokenId=actorToken.id;
+ if(fields.at){
+  const v=state.initiative,option=v?.window?.options?.find(o=>o.actorTokenId===actorToken?.id&&o.actionId===action.actionId&&(o.sourceId||'')===(source||'')&&o.modeId===action.modeId);
+  if(!option)return reject('Способность сейчас недоступна. Проверьте подсказки в панели боя.','turn_unavailable');
+  return useTurnOption(option,v.turnId,v.window.version,firstRollId);
+ }
  if(state.playerPreview&&!actorToken){reject('Выберите персонажа','local_actor_unavailable');return;}
  if(!mode){
   if(Array.isArray(snapshot.effective?.actionSources)&&!snapshot.effective.actionSources.some(option=>option.actionId===choice.actionId&&(option.sourceId||'')===(source||''))){reject('Действие или источник недоступны','local_source_unavailable');return;}
@@ -3273,15 +3338,12 @@ function executeRulesetActionChoice(snapshot,choice,mode,firstRollId,objectID,do
   const targeting=localActionTargeting(snapshot,fields,source,selector,state);
   if(targeting.spatial&&(!actorToken||actorToken.floorId!==currentFloorID)){reject('Выберите токен исполнителя на текущем этаже','local_actor_unavailable');return;}
   if((fields.range||fields.movement||selector==='select(point)')&&!(settingsOf(state).calibration?.metersPerUnit>0)){reject('Масштаб сцены не задан','local_calibration_missing');return;}
+  if(fields.movement?.area)return chooseMovingArea(sceneId,action,selector,targeting,actorToken);
   const actionPreview=actionPreviewForSource(snapshot,choice.actionId,source);
-  const staged=!!actionPreview?.staged,areaNeedsSize=selector==='select(point)'&&targeting.areaForm&&targeting.radiusMeters==null;
-  const admission=actionPreview?.targetAdmission||areaNeedsSize?++nextActionAdmission:undefined;
-  targeting.rangeChecked=actionPreview?.targetRangeChecked;
-  if(admission&&targeting.spatial&&selector==='select(character)')targeting.onAdmissions=()=>targetRecheck(sceneId,action);
-  const submit=firstRollId?(sceneId,chosen)=>enqueueAction(sceneId,chosen,firstRollId):undefined;
+  const staged=!!actionPreview?.staged;
   if($('toast').dataset.rejectedAction===choice.actionId)hideToast();
   if(objectID){if(selector!=='select(object)'||staged||!isSceneObject(state.elements?.[objectID]||state.elementCatalog?.[objectID]))return reject('Действие или объект недоступны','local_target_unavailable');mapTools.deactivate();actionTargetPicker.close('replaced');if(!enqueueAction(sceneId,{...action,target:{elementId:objectID}},firstRollId))toast('Действие недоступно');return;}
-  mapTools.deactivate();if(actionTargetPicker.open(sceneId,action,selector,{...targeting,required:staged,modeName:mode?.name,submit,admission})){if(admission&&!send({type:'actionTargets',sceneId,seq:admission,action})){actionTargetPicker.close('send_failed');toast('Действие недоступно');return;}if(door&&selector==='select(door)')actionTargetPicker.chooseDoor(door);else canvas.focus();}
+  openActionTargetPicker(sceneId,action,selector,targeting,actionPreview,mode?.name,firstRollId,door);
  }else{actionTargetPicker.close('replaced');if(!enqueueAction(sceneId,action,firstRollId))toast('Действие недоступно');}
 }
 const expandedActionSources=new Map();
@@ -5460,6 +5522,7 @@ function targetRecheck(sceneId,action){
 function actionGuideSource(){
  const request=actionTargetPicker.request,action=request?.action;
  if(!action)return null;
+ if(request.movement?.center)return request.movement.center;
  const placement=request.movement?.kind==='place'&&actionTargetPicker.selector==='select(point)';
  const token=placement&&action.targetTokenId?state.tokens?.[action.targetTokenId]:navigationToken(action.actorTokenId);
  return displayedToken(token||(!actionTargetPicker.spatial?Object.values(state?.tokens||{}).find(t=>t.floorId===currentFloorID&&t.characterInstanceId===action.characterId&&canMove(t)):null));
@@ -5485,6 +5548,10 @@ function actionGuideStatus(hover){
  if(rule&&!status.allowed&&status.meters!==null)status.label='Цель вне дальности';
  if(pointMovement){
   if(!status.allowed)return {...status,label:source?'Точка вне дальности':'Цель недоступна',hits:[]};
+  if(rule.area){
+   const allowed=status.meters>=.001&&canMoveTokenSegment(state,currentFloorID,rule.kind==='place'?target:source,target,{});
+   return {...status,allowed,label:allowed?status.label:'Выберите доступную точку',movementFrom:source,movementTo:target,hits:[]};
+  }
   if(rule.kind==='walk')return actionMovementForecast(source,target,status);
   const occupied=occupiedMovementPoint(source,target);
   const allowed=status.meters>=.001&&!occupied&&canMoveTokenSegment(state,currentFloorID,target,target,{});
@@ -6919,6 +6986,7 @@ function draw(now){
 }
 const mapTools=new MapToolsRuntime({dock:$('stage').querySelector('.quick-dice-dock'),board:canvas,combatSettingsMount:combatSettingsView,tokenEffectControl:createTokenEffectControl(),
  combatNavigation:{
+  useOption:useTurnOption,
   avatar:loadDefinitionAvatar,
   openBattle:sceneId=>{
    const show=()=>{

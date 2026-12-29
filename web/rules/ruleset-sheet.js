@@ -456,6 +456,10 @@ export class ActionTargetPicker {
     this.rangeMeters=movement.kind==='place'&&action.targetTokenId?movement.distance_m:Math.min(this.rangeMeters??Infinity,movement.distance_m??Infinity);
     this.title.textContent='Выберите место назначения';
     this.status.textContent=this.movementPrice(movement)+(movement.kind==='place'?' Клик — перенести.':' Клик — пройти.')+' Esc — отмена.';
+    if(movement.area){
+      this.title.textContent=(movement.controller||'Персонаж')+' · '+(movement.kind==='place'?'Перенос без пути':'Перемещение области');
+      this.status.textContent='Выберите новый центр в пределах '+movement.distanceLabel+'. При проверке дождитесь ответа. Esc — отмена.';
+    }
     this.onChange?.();
     return true;
   }

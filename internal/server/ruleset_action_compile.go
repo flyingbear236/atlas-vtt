@@ -15,6 +15,7 @@ type compiledAction struct {
 	areaCall                    *actionCall
 	aimsArea                    bool
 	hasAura                     bool
+	controlledArea              bool
 	movementLink                bool
 	linkRelease                 bool
 	impacts                     []impactCall
@@ -22,6 +23,7 @@ type compiledAction struct {
 	movement                    *actionMovementRule
 	pool                        *rollPoolRule
 	turnPrompt                  string
+	turnAt                      string
 	offTurn                     bool
 	params, returns             map[string]exprType
 	reaction                    *reactionRule
@@ -54,6 +56,7 @@ type compiledAction struct {
 type actionConsequences struct {
 	removeEffect string
 	removeLink   bool
+	removeAny    bool
 	consume      bool
 	door         string
 	area         *areaPlan
@@ -212,6 +215,7 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		owner := "action." + id
 		plan := compiledAction{}
 		plan.turnPrompt, _ = body["turn_prompt"].(string)
+		plan.turnAt, _ = body["at"].(string)
 		if body["turn_order"] != nil {
 			plan.turnPrompt = "initiative"
 		}
@@ -624,6 +628,9 @@ func (c *expressionCompiler) compileActionConsequences(site expressionSite, pref
 			return out, err
 		}
 		out.removeEffect, out.removeLink = effectReferenceID(ref), linked
+		if table, ok := raw.(map[string]any); ok {
+			out.removeAny = table["from_any"] == true
+		}
 	}
 	if raw, ok := fields["message"].(string); ok {
 		var err error

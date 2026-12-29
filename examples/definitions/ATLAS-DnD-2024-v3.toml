@@ -349,6 +349,7 @@ default = 0
 ui = {tab="stats", section="Расчёт", visibility="technical"}
 
 [stat.edge]
+allow_aura_reset = true
 name = "Следующий бросок"
 description = "1 означает преимущество, −1 означает помеху. Сбрасывается после обычной проверки или атаки. Ответные спасброски в чужих действиях используют один к20."
 default = 0
@@ -900,7 +901,7 @@ description = "ГМ называет сложность. Равенство да
 tags = ["action.inspect"]
 ui = {order=21}
 roll_info = {kind="save", face=true}
-roll = "keep_die(1d20, stat.edge) + stat.trained_dex.bonus"
+roll = "keep_die(1d20, if(actor.effect.whirlwind_hold.any, if(stat.edge > 0, 0, -1), stat.edge)) + stat.trained_dex.bonus"
 apply = {path="actor.stat.edge.base", formula="0"}
 message = "{actor.name} · Ловкость · спасбросок — {roll}."
 
@@ -1649,8 +1650,8 @@ target = "select(character)"
 spatial = false
 steps = [
   {id="target", kind="target", next="adv"},
-  {id="adv", kind="calculate", type="boolean", formula="stat.hide_dc >= 15 OR stat.edge > 0 OR target.stat.hp.current <= 0", next="dis"},
-  {id="dis", kind="calculate", type="boolean", formula="stat.edge < 0 OR stat.prone OR param.distance == 'far'", next="position"},
+  {id="adv", kind="calculate", type="boolean", formula="stat.hide_dc >= 15 OR stat.edge > 0 OR target.stat.hp.current <= 0 OR target.effect.whirlwind_hold.any", next="dis"},
+  {id="dis", kind="calculate", type="boolean", formula="stat.edge < 0 OR stat.prone OR param.distance == 'far' OR actor.effect.whirlwind_hold.any", next="position"},
   {id="position", kind="branch", cases=[
     {id="standing", name="Цель на ногах", when="target.stat.hp.current > 0 AND NOT target.stat.prone", next="normal"},
     {id="melee", name="Рукопашная атака по лежащему", when="param.distance == 'melee'", next="close"},
@@ -3081,32 +3082,54 @@ outcomes = [
 
 [action.djinni_whirlwind]
 name = "Вихрь джинна"
-description = "Укажите центр в пределах 60 футов. Вход в круг радиусом 5 футов требует спасброска Ловкости СЛ 13. ГМ переносит центр в «Области», назначает проверку при попадании в новую область и решает, возможен ли захват."
+description = "Концентрация. Выберите видимую точку в пределах 120 футов. Радиус 20 футов, высота 60 футов. В начале своего следующего и каждого последующего хода можно переместить центр на 20 футов. Высоту разрешает ГМ."
 target = "select(point)"
-range = {formula="60", unit="ft"}
+range = {formula="120", unit="ft"}
 ui = {tab="actions", section="Тактика", view="list"}
 modes.use = {name="Вихрь джинна", cost={act=1}}
-area = {shape="circle", radius={formula="5", unit="ft"}, duration=60, category="magic", aura={trigger="enter", targets="opposite", combat="manual", outside="off", continuation="choice", action="action.area_contact_dodge"}}
+grant = {effect="effect.ward_focus", duration=-1, group="concentration"}
+area = {shape="circle", radius={formula="20", unit="ft"}, duration=-1, category="magic", aura={triggers=["enter","turn_end"], targets="all", limit="turn", combat="manual", outside="off", continuation="choice", action="action.whirlwind_save"}}
 
-[action.whirlwind_hold]
-name = "Подтвердить захват вихрем"
-description = "После провала проверки и решения ГМа выберите жертву в пределах 10 футов от джинна. Связь с джинном занимает одно место. Если центр вихря далеко от джинна, положение жертвы и перенос определяет ГМ."
-target = "select(character)"
-target_when = "condition.can_attack"
-range = {formula="10", unit="ft"}
+[action.whirlwind_move]
+name = "Переместить вихрь"
+description = "В начале хода Джинна выберите точку не дальше 20 футов от центра. При контакте дождитесь спасброска, затем продолжите путь с удерживаемыми существами или остановитесь."
+target = "select(point)"
 ui = {tab="actions", section="Тактика", view="list"}
-modes.use = {name="Выбрать жертву", cost={}}
-grant = {effect="effect.carried_hold", duration=-1}
-message = "{target.name} удерживается и следует за джинном."
+modes.use = {name="Переместить вихрь", cost={}, requirements=[{when="stat.warding", message="Сначала создайте вихрь."}]}
+at = "turn_start"
+movement = {kind="walk", area="action.djinni_whirlwind", distance_m=6.096}
+
+[action.whirlwind_save]
+name = "Сила СЛ 17"
+description = "Спасбросок без затрат при входе или в конце хода удерживаемого. При успехе цель свободна. При провале она обездвижена и следует за вихрем."
+call_only = true
+target = "self"
+roll = "keep_die(1d20, stat.edge) + stat.trained_str.bonus"
+apply = {path="actor.stat.edge.base", formula="0"}
+roll_info = {kind="save", face=true}
+outcomes = [
+  {id="free", name="Успех", when="roll >= 17", remove_effect={effect="effect.whirlwind_hold", from_link=true}, message="{actor.name} свободен."},
+  {id="caught", name="Провал", when="roll < 17", grant={effect="effect.whirlwind_hold", duration=-1, clock={at="turn_start", of="recipient"}}, message="{actor.name} проваливает испытание Силы."}
+]
+
+[effect.whirlwind_hold]
+name = "Удерживается вихрем"
+description = "Обездвижен и следует за вихрем. В начале своего хода получает 6d6 урона громом. В конце хода повторяет спасбросок Силы СЛ 17 для освобождения."
+tags = ["effect.modifier"]
+kind = "periodic"
+application = ["action"]
+apply = {path="target.stat.hp.current", formula="6d6"}
+impact = {action="action.impact", amount="amount", args={kind="громовой", critical=false}}
+movement_link = {follow=true}
 
 [preset.djinni]
 name = "Джинн"
 kind = "monster"
 folder = "D&D 2024/Первая встреча"
-description = "Ставьте и перемещайте вихрь. Захват и безопасную позицию после уклонения подтверждает ГМ. При рассеивании вихря отпустите удерживаемого."
+description = "Управляйте вихрем в начале хода. Прекращение концентрации рассеивает вихрь и освобождает удерживаемых. Спорные позиции определяет ГМ."
 stat.hits.base = 161
 stat.speed.base = 30
-actions = ["action.common", "action.djinni_whirlwind", "action.whirlwind_hold", "action.release_hold"]
+actions = ["action.common", "action.djinni_whirlwind", "action.whirlwind_move", "action.focus.stop"]
 
 [action.cube_contact]
 name = "Опасная граница куба"

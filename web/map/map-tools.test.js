@@ -7,6 +7,19 @@ import {SettingsCenter} from '../ui/settings.js';
 import {pageMarkup} from '../ui/settings-pages.js';
 import {MapToolsRuntime,SceneLoadWarning,calibrationFrom,calibrationWithGrid,gridPresentation,rulerLabel,orthogonalEnd,physicalDistance,worldSize,worldDistance,gridSpec,inkBounds,intersectsInk,settingsOf} from './map-tools.js';
 
+test('turn completion cannot skip a refreshed decision or repeat a pending command',()=>{
+ const v={inCombat:true,turnId:'one',active:'a',round:2,entries:[{}]};
+ const sent=[],runtime={getState:()=>({scene:{id:'s'},initiative:v,combatHud:{canEnd:true}}),isGM:()=>false,
+  queue:(kind,cmd)=>{sent.push(cmd.initiativeCommand);return true;},combatHUD:{refresh(){}},combatTracker:{refresh(){}}};
+ const finish=MapToolsRuntime.prototype.finishTurn.bind(runtime);
+ assert.ok(finish());assert.equal(finish(),false);
+ v.window={at:'turn_end',version:3};
+ MapToolsRuntime.prototype.refreshCombatHUD.call(runtime);
+ assert.equal(finish(),false);assert.equal(finish(2,'one'),false);assert.equal(finish(3,'old'),false);
+ assert.ok(finish(3,'one'));assert.equal(finish(3,'one'),false);
+ assert.deepEqual(sent.map(c=>c.skipVersion),[undefined,3]);
+});
+
 function mockMapTools(t){
  const node=()=>({children:[],dataset:{},style:{},classList:{toggle(){}},append(...children){this.children.push(...children);},
   closest(){return this;},after(){},addEventListener(){},setAttribute(key,value){this[key]=value;},getContext(){return {};}});

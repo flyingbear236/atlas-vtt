@@ -14,6 +14,7 @@ import (
 
 	"planar/internal/board"
 	defs "planar/internal/definition"
+	"planar/internal/dice"
 	"planar/internal/maptools"
 	"planar/internal/rulesource"
 )
@@ -591,15 +592,37 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 		RemainingMS: ms, Group: g.group, WhileEquipped: g.whileEquipped, Deadline: deadline}
 	if def.movementLink != nil {
 		scene := r.session.Scenes[r.plan.SceneID]
-		address, err := movementLinkTarget(scene, r.request)
-		if err != nil {
-			return err
+		var address movementLinkAddress
+		if r.callContext != nil && r.callContext.aura != nil {
+			event := r.callContext.aura
+			a, ok := findAura(scene, event.AreaID)
+			if !ok || !event.Enter || a.Aura.TokenID != "" || a.Aura.Controller == "" || event.Target.CharacterInstanceID != ref.CharacterID || a.Source.CharacterID == ref.CharacterID {
+				return errLinkTokens
+			}
+			address = movementLinkAddress{Scene: scene.ID, Source: a.Aura.Controller, Recipient: event.Target.ID, AreaID: a.ID}
+			e.Source, source = a.Source, a.Source
+			if old := r.session.incomingFollower(scene, event.Target, r.effectCharacter); old.ID != "" {
+				if old.MovementLink.AreaID != a.ID {
+					r.linkConflict(errLinkOccupied)
+				}
+				return nil
+			}
+		} else {
+			var err error
+			address, err = movementLinkTarget(scene, r.request)
+			if err != nil {
+				return err
+			}
 		}
 		if def.movementLink.follow {
 			if err := r.session.checkFollowerChain(scene, address, r.effectCharacter); err != nil {
 				return err
 			}
-			if err := r.checkFollowerCapacity(scene, address.Source, g.effectID); err != nil {
+			if err := r.checkFollowerCapacity(scene, address.Source, g.effectID, address.AreaID); err != nil {
+				if address.AreaID != "" {
+					r.linkConflict(err)
+					return nil
+				}
 				return err
 			}
 		}
@@ -717,6 +740,9 @@ func periodicWriteWithParent(ss *Session, r EffectiveRegistry, c CharacterInstan
 	}
 	run := actionExecution{session: ss, initialCharacter: &c, registry: r, refs: map[string]ActionInstanceRef{"target": {CharacterID: c.ID}},
 		frame: &ExpressionFrame{Bindings: bindings}, plan: ActionChangePlan{replacements: map[string]CharacterInstance{c.ID: cloneCharacterInstance(c)}}}
+	if a.formula.UsesRandom {
+		run.frame.RNG = dice.CryptoDiceRNG{}
+	}
 	var err error
 	if impact != nil {
 		err = run.applyEffectImpact(impact, a, parent)

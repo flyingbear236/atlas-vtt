@@ -413,6 +413,9 @@ func (ss *Session) nextActionDeadline() time.Time {
 			}
 		}
 	}
+	if sc := ss.Scenes[ss.CombatSceneID]; sc != nil && sc.Initiative.Window == "turn_end" && (ss.battle == nil || ss.battle.Open == "") {
+		include(sc.ID, time.UnixMilli(sc.Initiative.WindowDeadline))
+	}
 	if h := ss.battle; h != nil && h.Open != "" && ss.PendingActions[h.Open] == nil {
 		include(h.Scene, h.Deadline)
 		if sc := ss.Scenes[h.Scene]; sc != nil && sc.Maneuver != nil {

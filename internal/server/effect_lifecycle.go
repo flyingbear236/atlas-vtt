@@ -425,7 +425,7 @@ func (r *actionExecution) spendCheckEffects(check *pendingCheck, winner string) 
 
 func validateEffectParent(e TimedEffect, c CharacterInstance, registry EffectiveRegistry) error {
 	def := registry.Effects[e.EffectID]
-	if a := e.MovementLink; a != nil && (a.Source == a.Recipient || e.Source.CharacterID == e.Recipient ||
+	if a := e.MovementLink; a != nil && (a.Source == a.Recipient || e.Source.CharacterID == e.Recipient || a.AreaID != "" && defs.ValidateID(a.AreaID) != nil ||
 		defs.ValidateID(a.Scene) != nil || defs.ValidateID(a.Source) != nil || defs.ValidateID(a.Recipient) != nil) {
 		return fmt.Errorf("invalid movement link on %q", c.ID)
 	}
@@ -532,14 +532,14 @@ func removeEffectFields(raw any) (string, bool, error) {
 	if !ok {
 		return "", false, fmt.Errorf("remove_effect requires an effect reference")
 	}
-	if err := defs.CheckStepFields(fields, "effect from_link"); err != nil {
+	if err := defs.CheckStepFields(fields, "effect from_link from_any"); err != nil {
 		return "", false, err
 	}
 	ref, ok := fields["effect"].(string)
-	if !ok || fields["from_link"] != true {
-		return "", false, fmt.Errorf("remove_effect table requires effect and from_link = true")
+	if !ok || !(fields["from_link"] == true && fields["from_any"] == nil || fields["from_any"] == true && fields["from_link"] == nil) {
+		return "", false, fmt.Errorf("remove_effect table requires effect and either from_link or from_any")
 	}
-	return ref, true, nil
+	return ref, fields["from_link"] == true, nil
 }
 
 func parseRemoveEffect(raw any, s RulesetSnapshot) (string, error) {

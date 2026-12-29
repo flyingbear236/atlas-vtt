@@ -100,6 +100,11 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 		h.Phase = scene.Initiative.TurnID + event.Reason
 	} else {
 		c.Inside = event.Enter
+		if !event.Enter && r.TokenID == "" && len(b.ss.effectLinkSources[cid]) > 0 {
+			if err := b.releaseAreaLink(a, cid, false); err != nil {
+				return false, err
+			}
+		}
 	}
 	inside := r.hasTrigger("inside")
 	applied := false
@@ -157,7 +162,7 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 			applied = true
 		}
 		if fire && b.ss.CombatSceneID == scene.ID {
-			h.Turn, h.Round = combatAuraPeriod(scene)
+			h.Turn, h.Round = combatAuraPeriod(scene.Initiative)
 		}
 		switch {
 		case !fire:
@@ -172,7 +177,7 @@ func (b *effectClockBatch) acceptAuraContact(scene *Scene, event auraEvent, appl
 			b.npcThreats.add(b.ss, scene, event.Target, auraPoint(event.Source), b.clockTime)
 		}
 	}
-	turn, round := combatAuraPeriod(scene)
+	turn, round := combatAuraPeriod(scene.Initiative)
 	c.History[hidx] = h
 	if !c.keep(r.auraRule, now, b.ss.CombatSceneID == scene.ID, turn, round) {
 		delete(r.Contacts, cid)
@@ -208,7 +213,7 @@ func (b *effectClockBatch) auraEligible(scene *Scene, a AreaEffect, event auraEv
 	if b.ss.CombatSceneID != scene.ID {
 		return true
 	}
-	turn, round := combatAuraPeriod(scene)
+	turn, round := combatAuraPeriod(scene.Initiative)
 	return !(r.Limit == "turn" && turn != "" && h.Turn == turn || r.Limit == "round" && round != "" && h.Round == round)
 }
 
@@ -277,6 +282,9 @@ func (b *effectClockBatch) updateAuraGrant(scene *Scene, a AreaEffect, cid strin
 }
 
 func (b *effectClockBatch) validateAuraMove() error {
+	if err := b.flushAreaParents(); err != nil {
+		return err
+	}
 	if b.ss.effectTotal(b.changed) > maxCampaignTimedEffects {
 		return fmt.Errorf("Превышен лимит эффектов кампании")
 	}
@@ -317,7 +325,7 @@ func (b *effectClockBatch) reconcileAuraBinding(scene *Scene, i int) bool {
 		return false
 	}
 	t, ok := a.auraSource(scene)
-	if !ok {
+	if !ok || !a.parentActive(b.ss, scene) {
 		b.areaStage(scene, slices.Delete(slices.Clone(scene.Areas), i, i+1))
 		return false
 	}
@@ -328,7 +336,7 @@ func (b *effectClockBatch) reconcileAuraBinding(scene *Scene, i int) bool {
 	}
 	disabled := !a.Aura.active(b.ss.CombatSceneID == scene.ID) || a.Paused
 	now := b.auraClock(scene, a)
-	turn, round := combatAuraPeriod(scene)
+	turn, round := combatAuraPeriod(scene.Initiative)
 	for cid, c := range a.Aura.Contacts {
 		_, exists := b.ss.CharacterInstances[cid]
 		if !exists || !c.keep(a.Aura.auraRule, now, b.ss.CombatSceneID == scene.ID, turn, round) {

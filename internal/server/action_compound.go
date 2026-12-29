@@ -639,7 +639,7 @@ func compoundPublication(commit *actionCommit) []*actionCommit {
 			}
 			maps.Copy(changed, clock.changed)
 			for scene := range clock.areaBefore {
-				if scene.ID != commit.entry.SceneID {
+				if scene.ID != commit.entry.SceneID || current.plan == nil || len(current.plan.areas) == 0 && len(current.plan.doors) == 0 {
 					otherAreas[scene.ID] = true
 				}
 			}

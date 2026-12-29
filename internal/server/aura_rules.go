@@ -31,6 +31,8 @@ type auraRule struct {
 
 type auraBinding struct {
 	auraRule
+	Controller  string `json:"controller,omitempty"`
+	ParentID    string `json:"parentId,omitempty"`
 	TokenID     string `json:"tokenId,omitempty"`
 	CharacterID string `json:"characterId"`
 	PointPlayer bool   `json:"pointPlayer,omitempty"`
@@ -241,17 +243,25 @@ func (s *RulesetSnapshot) validateAuraAction(id string) error {
 		return fmt.Errorf("Действие ауры %s должно быть внутренним, с целью self, без этапов и стоимости", id)
 	}
 	valid := func(c actionConsequences) bool {
-		if c.area != nil || c.door != "" || c.consume || c.removeEffect != "" {
+		if c.area != nil || c.door != "" || c.consume || c.removeEffect != "" && (!c.removeLink || !p.movementLink) {
 			return false
 		}
 		if c.grant != nil {
 			def := s.Registry.mechanics.effects[c.grant.effectID]
-			if def == nil || def.needsSource || def.sourceScope || c.grant.group != "" || c.grant.parent != "" ||
+			if def == nil || def.movementLink != nil && !def.movementLink.follow || def.needsSource || def.sourceScope || c.grant.group != "" || c.grant.parent != "" ||
 				c.grant.whileEquipped || def.periodic != nil && !s.areaPlayerWriteAllowed(def.periodic) {
 				return false
 			}
 		}
 		for _, op := range c.apply {
+			// Reading a stat in a forced roll does not grant write access.
+			if path := op.path; len(path) >= 4 && path[0] == "actor" && path[1] == "stat" && path[len(path)-1] == "base" && op.formula.traceFormula == "0" {
+				stat := rulesource.Path(path[2 : len(path)-1])
+				fields := s.Registry.Stats[stat].V04
+				if roll := s.expressions["action."+id+".roll"]; roll != nil && fields != nil && fields.Values()["allow_aura_reset"] == true && slices.Contains(roll.Dependencies, "stat."+stat) {
+					continue
+				}
+			}
 			if !s.areaPlayerWriteAllowed(op) {
 				return false
 			}
@@ -259,15 +269,26 @@ func (s *RulesetSnapshot) validateAuraAction(id string) error {
 		return true
 	}
 	if !valid(p.direct) || slices.ContainsFunc(p.outcomes, func(o actionOutcomeCase) bool { return !valid(o.consequences) }) {
-		return fmt.Errorf("Действие ауры %s допускает проверку, изменение текущего ресурса цели и наложение эффекта", id)
+		return fmt.Errorf("Действие ауры %s допускает проверку, изменение текущего ресурса цели, наложение эффекта и сброс модификатора броска с allow_aura_reset", id)
 	}
 	return nil
 }
 
 func (s *RulesetSnapshot) validateAuraCalls() error {
 	for _, p := range s.actionPlans {
+		if m := p.movement; m != nil && m.area != "" {
+			creator := s.actionPlans[m.area]
+			if creator.selector != "select(point)" || !creator.hasAura {
+				return fmt.Errorf("movement.area requires a point aura action: %s", m.area)
+			}
+			creator.controlledArea = true
+			s.actionPlans[m.area] = creator
+		}
 		check := func(c actionConsequences) error {
 			if c.area != nil && c.area.aura != nil {
+				if s.actionPlans[c.area.aura.Action].movementLink && (p.selector != "select(point)" || c.area.aura.IncludeSelf || !c.area.aura.hasTrigger("enter") || c.area.aura.hasTrigger("exit")) {
+					return fmt.Errorf("following on contact requires a point aura with enter, without exit or include_self")
+				}
 				return s.validateAuraAction(c.area.aura.Action)
 			}
 			return nil
@@ -312,7 +333,7 @@ func (b *effectClockBatch) resolveAuraAction(scene *Scene, event auraEvent, acti
 		return err
 	}
 	req := ActionExecutionRequest{ActionID: action, CharacterID: cid}
-	result, err := executeActionFrame(b.ss, scene.ID, author, req, rng, nil, nil, &actionCallContext{child: true, forcedCheck: true})
+	result, err := executeActionFrame(b.ss, scene.ID, author, req, rng, nil, nil, &actionCallContext{child: true, forcedCheck: true, aura: &event})
 	if err != nil {
 		return err
 	}
@@ -447,6 +468,8 @@ func (a AreaEffect) validateAura(ss *Session) error {
 		return nil
 	}
 	if ss.Ruleset.Registry.mechanics == nil || r.TokenID != "" && defs.ValidateID(r.TokenID) != nil || defs.ValidateID(r.CharacterID) != nil || r.ElapsedMS < 0 ||
+		r.Controller != "" && (r.TokenID != "" || defs.ValidateID(r.Controller) != nil || r.CharacterID != a.Source.CharacterID) ||
+		r.ParentID != "" && (r.Controller == "" || defs.ValidateID(r.ParentID) != nil) ||
 		len(r.Contacts) > defs.MaxCharacterInstances || (r.Action != "") != (a.EffectID == "") {
 		return fmt.Errorf("invalid aura binding")
 	}

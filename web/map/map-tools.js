@@ -116,7 +116,7 @@ export class MapToolsRuntime{
   const strip=el('div',{class:'map-tools-strip',role:'group','aria-label':'Инструменты карты'});
   this.root.append(this.panels,strip);
   dock.append(this.root);
-  this.combatHUD=new CombatHUD({getState:this.getState,isGM:this.isGM,focusActor:combatNavigation.focusActor,complete:()=>this.finishTurn(),endCombat:()=>this.endBattle()});
+  this.combatHUD=new CombatHUD({getState:this.getState,isGM:this.isGM,focusActor:combatNavigation.focusActor,useOption:combatNavigation.useOption,complete:(version,turn)=>this.finishTurn(version,turn),endCombat:()=>this.endBattle()});
   this.buttons={};
   for(const [mode,label,title] of [
    ['cursor','Курсор','Вернуться к текущему инструменту (V)'],
@@ -272,7 +272,9 @@ export class MapToolsRuntime{
   if(this.auraDisabled){
    this.auraDisabled.parentElement.hidden=!area.aura;
    this.auraDisabled.checked=!!area.aura?.disabled;
-   this.applyAreaGeometry.textContent=area.anchorTokenId?'Применить к ауре':area.aura?'Перенести центр ауры':'Указать центр';
+   this.applyAreaGeometry.textContent=area.anchorTokenId?'Применить к ауре':area.aura?'Переставить без пути':'Указать центр';
+   const controller=this.getState()?.tokens?.[area.controller]?.name;
+   this.applyAreaGeometry.title=controller?controller+' управляет областью через свои действия. Здесь меняется только геометрия.':'Применить геометрию области';
    for(const control of [this.areaGeometryVision,...['actions','actorEffects','targetEffects','crossingEffects'].map(k=>this.areaGeometryPolicy[k])])control.parentElement.hidden=!!area.aura;
   }
   this.areaGeometryRadius.value=String(area.radiusMeters);
@@ -510,7 +512,7 @@ export class MapToolsRuntime{
   if(view)this.combatSettings.update(view,!!(v.inCombat||v.otherCombat));
  }
  initiative(command){if(this.isGM())return this.queue('initiativeUpdate',{initiativeCommand:command});return false;}
- finishTurn(){const state=this.getState(),v=state?.initiative;if(!v?.inCombat||v.maneuver||cycleBlock(v)||v.turnActions?.some(p=>p.blocksTurn)||(!this.isGM()&&(!v.active||!state.combatHud?.canEnd))||!v.entries?.length)return false;const key=`${state.scene.id}/${v.turnId||''}/${v.round}/${v.active}`;if(this.pendingTurn===key)return false;const queued=this.queue('initiativeUpdate',{initiativeCommand:{operation:'next',tokenId:v.active||'',round:v.round,turnId:v.turnId||''}});if(queued){this.pendingTurn=key;this.combatHUD.refresh(true);this.combatTracker.refresh();}return queued;}
+ finishTurn(version,turn){const state=this.getState(),v=state?.initiative;if(v?.window?.at==='turn_end'?(!version||version!==v.window.version||turn!==v.turnId):!!version)return false;if(!v?.inCombat||v.maneuver||cycleBlock(v)||v.turnActions?.some(p=>p.blocksTurn)||(!this.isGM()&&(!v.active||!state.combatHud?.canEnd))||!v.entries?.length)return false;const key=`${state.scene.id}/${v.turnId||''}/${v.round}/${v.active}/${v.window?.at||''}`;if(this.pendingTurn===key)return false;const queued=this.queue('initiativeUpdate',{initiativeCommand:{operation:'next',tokenId:v.active||'',round:v.round,turnId:v.turnId||'',...(version?{skipVersion:version}:{})}});if(queued){this.pendingTurn=key;this.combatHUD.refresh(true);this.combatTracker.refresh();}return queued;}
  initiativeReceipt(command,error){
   if(command.operation==='announceEvent')this.combatTracker.eventReceipt(command.eventId,error);
   if(command.operation==='start'&&this.pendingStart){
@@ -525,7 +527,7 @@ export class MapToolsRuntime{
    this.refreshCombatSettings();
   }
  }
- refreshCombatHUD(){const state=this.getState(),v=state?.initiative,key=`${state?.scene?.id}/${v?.turnId||''}/${v?.round}/${v?.active}`;if(this.pendingTurn&&(this.pendingTurn!==key||v?.maneuver))this.pendingTurn='';this.combatHUD.refresh(this.pendingTurn===key);}
+ refreshCombatHUD(){const state=this.getState(),v=state?.initiative,key=`${state?.scene?.id}/${v?.turnId||''}/${v?.round}/${v?.active}/${v?.window?.at||''}`;if(this.pendingTurn&&(this.pendingTurn!==key||v?.maneuver))this.pendingTurn='';this.combatHUD.refresh(this.pendingTurn===key);}
 
  editScore(id,name,score){const value=promptNumber(`Инициатива: ${name||'токен'}`,score);if(value===null)return;if(!Number.isFinite(value)||Math.abs(value)>1e9)return this.toast('Введите числовую инициативу');this.initiative({operation:'set',tokenId:id,score:value});}
  refreshToken(force=false){const settings=settingsOf(this.getState()),t=this.getSelected(),visible=this.isGM()&&!!t&&!!settings.calibration?.metersPerUnit;this.physicalLabel.hidden=!visible;this.physicalInput.disabled=!visible;if(!visible)return;this.physicalInput.setAttribute('aria-label',`Диаметр выбранного токена (${UNIT_LABEL[settings.unit]})`);this.physicalLabel.firstChild.textContent=`Диаметр выбранного токена (${UNIT_LABEL[settings.unit]})`;const size=Number(document.getElementById('tokenSize').value);this.physicalInput.min=String(physicalDistance(MIN_TOKEN_SIZE,settings));this.physicalInput.max=String(physicalDistance(MAX_TOKEN_SIZE,settings));if(force||this.physicalUnit!==settings.unit||document.activeElement!==this.physicalInput)this.physicalInput.value=String(physicalDistance(size||t.size,settings));this.physicalUnit=settings.unit;}

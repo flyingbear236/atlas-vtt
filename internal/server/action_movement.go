@@ -10,6 +10,7 @@ import (
 
 	geom "planar/internal/geometry"
 	"planar/internal/maptools"
+	"planar/internal/rulesource"
 )
 
 var errRuleMovement = errors.New("Перемещение недоступно. Проверьте цель, расстояние и место назначения")
@@ -17,6 +18,7 @@ var errRuleMovement = errors.New("Перемещение недоступно. �
 type actionMovementRule struct {
 	kind, payer string
 	distance    float64
+	area        string
 }
 
 func (r *actionMovementRule) selectsDestination() bool {
@@ -29,7 +31,7 @@ func parseActionMovement(raw any, body map[string]any, selector string) (*action
 		return nil, fmt.Errorf("movement must be a table")
 	}
 	for key := range fields {
-		if key != "kind" && key != "distance_m" && key != "payer" {
+		if key != "kind" && key != "distance_m" && key != "payer" && key != "area" {
 			return nil, fmt.Errorf("unknown movement field %q", key)
 		}
 	}
@@ -64,13 +66,24 @@ func parseActionMovement(raw any, body map[string]any, selector string) (*action
 	} else if !geom.ValidNumber(meters) || meters <= 0 {
 		return nil, fmt.Errorf("distance_m must be positive, or use range for walk")
 	}
-	return &actionMovementRule{kind: kind, distance: meters, payer: payer}, nil
+	rule := &actionMovementRule{kind: kind, distance: meters, payer: payer}
+	if fields["area"] != nil {
+		ref, _ := fields["area"].(string)
+		parts, err := rulesource.ParsePath(ref)
+		if selector != "select(point)" || err != nil || len(parts) < 2 || parts[0] != "action" || payer != "none" || body["range"] != nil {
+			return nil, fmt.Errorf("movement.area requires action.ID, select(point), distance_m, no range or payer")
+		}
+		rule.area = rulesource.Path(parts[1:])
+	}
+	return rule, nil
 }
 
 // Rule and ordinary combat movement share auraPath, which stores the origin
 // and the validated end of the segment. Fraction is advanced only on commit.
 // The rule holds the independent identities needed to resume a paid prefix.
 type actionMovementCause struct {
+	AreaID                                         string `json:",omitempty"`
+	AreaRevision                                   uint64 `json:",omitempty"`
 	Kind, Action, Source, ActorToken, Actor, Payer string
 	Mode                                           string `json:",omitempty"`
 	Requested                                      geom.ScenePoint
@@ -119,6 +132,14 @@ func (r *actionExecution) planActionMovement(sceneID string, member *Member, req
 		return nil, errRuleMovement
 	}
 	old := actor
+	if rule.area != "" {
+		a, ok := findAura(scene, req.AreaID)
+		if !ok || !a.canMoveCenter(r.session, scene, actor, rule, req.AreaRevision) ||
+			!memberIsGM(member) && !a.Visible {
+			return nil, errRuleMovement
+		}
+		old, _ = a.auraSource(scene)
+	}
 	if plan.selector == "select(character)" {
 		if req.Target == nil || r.result.Target == nil {
 			return nil, errActionTargetNeeded
@@ -161,14 +182,20 @@ func (r *actionExecution) planActionMovement(sceneID string, member *Member, req
 	if rule.kind != "place" {
 		to = scene.ruleMovementPrefix(old.FloorID, from, to, limits)
 	}
-	if err := r.session.checkMovementLinks(scene, old, to, rule.kind, req.at); err != nil {
-		return nil, err
+	if rule.area == "" {
+		if err := r.session.checkMovementLinks(scene, old, to, rule.kind, req.at); err != nil {
+			return nil, err
+		}
 	}
-	followers, err := r.session.followerPaths(scene, old, to, limits, req.at, rule.kind == "place")
+	areaID := ""
+	if rule.area != "" {
+		areaID = req.AreaID
+	}
+	followers, err := r.session.linkedPaths(scene, old, to, limits, req.at, rule.kind == "place", areaID)
 	if err != nil {
 		return nil, err
 	}
-	if math.Hypot(from.X-to.X, from.Y-to.Y)*scale < 0.001 || !scene.movementDestinationFreeAt(old, to, req.at, followers...) {
+	if math.Hypot(from.X-to.X, from.Y-to.Y)*scale < 0.001 || areaID == "" && !scene.movementDestinationFreeAt(old, to, req.at, followers...) {
 		return nil, errRuleMovement
 	}
 	move := &actionMovement{
@@ -176,6 +203,9 @@ func (r *actionExecution) planActionMovement(sceneID string, member *Member, req
 		path:  auraPath{From: old, To: old},
 	}
 	move.path.To.X, move.path.To.Y = to.X, to.Y
+	if areaID != "" {
+		move.cause.AreaID, move.cause.AreaRevision = areaID, req.AreaRevision
+	}
 	switch rule.payer {
 	case "actor":
 		move.cause.Payer = actor.CharacterInstanceID
@@ -204,7 +234,10 @@ func (m *combatManeuver) canContinueWalk(ss *Session, scene *Scene, author *Memb
 		return false
 	}
 	req := ActionExecutionRequest{ActorTokenID: actor.ID, CharacterID: c.Actor, SourceID: c.Source, ActionID: c.Action, ModeID: c.Mode, Point: &ActionMapPoint{FloorID: actor.FloorID, ScenePoint: c.Requested}}
-	var run actionExecution
+	if plan.turnAt != "" && (m.Turn != scene.Initiative.TurnID || actor.ID != scene.Initiative.Active) {
+		return false
+	}
+	run := actionExecution{paidMovement: true}
 	if run.prepare(ss, scene.ID, author, req, nil) != nil {
 		return false
 	}
@@ -287,11 +320,13 @@ func (m *actionCommit) applyMovement(ss *Session) error {
 	}
 	next := move.path.To
 	if move.cause.Kind == "place" {
-		if err := ss.checkMovementLinks(scene, move.path.From, auraPoint(next), move.cause.Kind, now); err != nil {
-			return err
+		if move.cause.AreaID == "" {
+			if err := ss.checkMovementLinks(scene, move.path.From, auraPoint(next), move.cause.Kind, now); err != nil {
+				return err
+			}
 		}
 		limits := tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}
-		followers, err := ss.followerPaths(scene, move.path.From, auraPoint(next), limits, now, true)
+		followers, err := ss.linkedPaths(scene, move.path.From, auraPoint(next), limits, now, true, move.cause.AreaID)
 		if err != nil {
 			return err
 		}
@@ -299,10 +334,25 @@ func (m *actionCommit) applyMovement(ss *Session) error {
 		if err != nil || fraction < 1 {
 			return errRuleMovement
 		}
+		if move.cause.AreaID != "" {
+			b.sweeping = true
+			defer func() { b.sweeping = false }()
+			if err := b.stageCenter(scene, next); err != nil {
+				return err
+			}
+		}
 		if err := b.stageFollowers(scene, followers, true); err != nil {
 			return err
 		}
-		if len(scene.Areas) != 0 {
+		if move.cause.AreaID != "" {
+			events, err := b.centerEvents(scene, move.path, true)
+			if err != nil {
+				return err
+			}
+			if _, err = b.applyManeuverBoundary(scene, next, events); err != nil {
+				return err
+			}
+		} else if len(scene.Areas) != 0 {
 			if err := b.reconcileRulePlacement(scene, next); err != nil {
 				return err
 			}
@@ -323,8 +373,10 @@ func (m *actionCommit) applyMovement(ss *Session) error {
 			return errRuleMovement
 		}
 	}
-	if err := b.reconcileMovementLinks(scene, move.path.From, next, move.cause.Kind); err != nil {
-		return err
+	if move.cause.AreaID == "" {
+		if err := b.reconcileMovementLinks(scene, move.path.From, next, move.cause.Kind); err != nil {
+			return err
+		}
 	}
 	paid := b.maneuver.Paid
 	if b.realtimeCheck != nil {
@@ -347,12 +399,14 @@ func (m *actionCommit) applyMovement(ss *Session) error {
 	b.commitManeuverChecks()
 	scene.Revision++
 	// Discard queued drags from the old pose, including same-floor changes.
-	next.TransitionRevision = scene.Revision
-	scene.Tokens[next.ID] = next
-	scene.applyTokenRuntimeChange(stage.before, true, next, true)
+	if next.ID != "" {
+		next.TransitionRevision = scene.Revision
+		scene.Tokens[next.ID] = next
+		scene.applyTokenRuntimeChange(stage.before, true, next, true)
+	}
 	b.followers.stampRevision()
 	stage.after = next
-	if stage.combatScene != scene.ID && scene.NPCBehavior != nil {
+	if next.ID != "" && stage.combatScene != scene.ID && scene.NPCBehavior != nil {
 		stage.npcBefore = scene.npcActor(next.ID)
 		stage.orderBefore, stage.orderExisted = scene.NPCOrders[next.ID]
 		stage.undoNPC = scene.stageNPCManual(next.ID, now, true)
@@ -412,7 +466,9 @@ func (m *ruleMovementCommit) publish(s *Server, ss *Session) {
 	m.sight.commitMemory(m.scene)
 	s.commitFog(m.sight)
 	registry, _ := m.clock.areaRegistry()
-	s.publishObservedAt(ss, registry, m.scene.ID, "upsert", m.before, true, m.after, m.sight, m.clock.clockTime, !m.direct)
+	if m.after.ID != "" {
+		s.publishObservedAt(ss, registry, m.scene.ID, "upsert", m.before, true, m.after, m.sight, m.clock.clockTime, !m.direct)
+	}
 	m.clock.followers.publish(s, ss, registry, m.clock.clockTime)
 	m.clock.publish(s, m.clock.clockTime)
 	if m.scene.Maneuver != nil || m.combatScene != ss.CombatSceneID {

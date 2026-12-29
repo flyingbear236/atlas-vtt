@@ -3,6 +3,7 @@ package maptools
 import (
 	"math"
 
+	defs "planar/internal/definition"
 	geom "planar/internal/geometry"
 )
 
@@ -129,9 +130,8 @@ type InitiativeEntry struct {
 	PendingRoll string  `json:"pendingRoll,omitempty"`
 }
 
-// TurnAction identifies an authored action offered when the current character
-// actually began its turn. The turn itself is the lifetime of the offer.
-const MaxTurnActions = 16
+// One prompt or one use per authored action, regardless of equipment copies.
+const MaxTurnActions = defs.MaxActionsPerRegistry
 
 type TurnAction struct {
 	CharacterID string `json:"characterId"`
@@ -140,24 +140,30 @@ type TurnAction struct {
 }
 
 type InitiativeState struct {
-	Rolling       bool              `json:"rolling,omitempty"` // between rounds, before the GM opens the first turn
-	TurnActions   []TurnAction      `json:"turnActions,omitempty"`
-	TurnID        string            `json:"turnId,omitempty"`
-	MovementTurn  string            `json:"movementTurn,omitempty"`
-	MovementReady []string          `json:"movementReady,omitempty"`
-	MovementUsed  []string          `json:"movementUsed,omitempty"`
-	MovementRound []string          `json:"movementRound,omitempty"`
-	RoundSpanMS   int64             `json:"roundSpanMs,omitempty"` // fixed when the round opens
-	Acted         []string          `json:"acted,omitempty"`       // character ids whose personal turn ended this round
-	ElapsedMS     int64             `json:"elapsedMs,omitempty"`
-	Processed     bool              `json:"processed,omitempty"`
-	Entries       []InitiativeEntry `json:"entries"`
-	Active        string            `json:"active"`
-	Round         int               `json:"round"`
-	RoundSeconds  float64           `json:"roundSeconds,omitempty"`
+	Window         string            `json:"window,omitempty"`
+	WindowVersion  uint64            `json:"windowVersion,omitempty"`
+	WindowDeadline int64             `json:"windowDeadline,omitempty"`
+	HasTurnEnd     bool              `json:"hasTurnEnd,omitempty"`
+	TurnUsed       []string          `json:"turnUsed,omitempty"`
+	Rolling        bool              `json:"rolling,omitempty"` // between rounds, before the GM opens the first turn
+	TurnActions    []TurnAction      `json:"turnActions,omitempty"`
+	TurnID         string            `json:"turnId,omitempty"`
+	MovementTurn   string            `json:"movementTurn,omitempty"`
+	MovementReady  []string          `json:"movementReady,omitempty"`
+	MovementUsed   []string          `json:"movementUsed,omitempty"`
+	MovementRound  []string          `json:"movementRound,omitempty"`
+	RoundSpanMS    int64             `json:"roundSpanMs,omitempty"` // fixed when the round opens
+	Acted          []string          `json:"acted,omitempty"`       // character ids whose personal turn ended this round
+	ElapsedMS      int64             `json:"elapsedMs,omitempty"`
+	Processed      bool              `json:"processed,omitempty"`
+	Entries        []InitiativeEntry `json:"entries"`
+	Active         string            `json:"active"`
+	Round          int               `json:"round"`
+	RoundSeconds   float64           `json:"roundSeconds,omitempty"`
 }
 
 type InitiativeCommand struct {
+	SkipVersion        uint64          `json:"skipVersion,omitempty"`
 	CombatSettings     *CombatSettings `json:"combatSettings,omitempty"`
 	ActionRollMode     string          `json:"actionRollMode,omitempty"`
 	TurnIndicator      string          `json:"turnIndicator,omitempty"`
@@ -175,10 +181,16 @@ type InitiativeCommand struct {
 }
 
 func ValidInitiative(v InitiativeState) bool {
+	if len(v.TurnUsed)+len(v.TurnActions) > MaxTurnActions {
+		return false
+	}
+	if v.Window != "" && (v.Window != "turn_start" && v.Window != "turn_end" || v.Active == "" || v.TurnID == "" || v.WindowVersion == 0 || v.Window == "turn_end" && v.WindowDeadline == 0) {
+		return false
+	}
 	if v.Rolling && (v.Active != "" || v.Round == 0 || len(v.Entries) == 0) {
 		return false
 	}
-	if len(v.TurnActions) > MaxTurnActions || len(v.TurnID) > 128 || len(v.MovementReady) > MaxInitiativeEntries || len(v.MovementUsed) > MaxInitiativeEntries || len(v.MovementRound) > MaxInitiativeEntries || len(v.MovementTurn) > 128 || v.RoundSpanMS < 0 || v.RoundSpanMS > 86400000 || len(v.Acted) > MaxInitiativeEntries || v.ElapsedMS < 0 || len(v.Entries) > MaxInitiativeEntries || v.Round < 0 || v.Round > 1000000000 || !RegionNumber(v.RoundSeconds) || v.RoundSeconds < 0 || v.RoundSeconds > 86400 {
+	if len(v.TurnID) > 128 || len(v.MovementReady) > MaxInitiativeEntries || len(v.MovementUsed) > MaxInitiativeEntries || len(v.MovementRound) > MaxInitiativeEntries || len(v.MovementTurn) > 128 || v.RoundSpanMS < 0 || v.RoundSpanMS > 86400000 || len(v.Acted) > MaxInitiativeEntries || v.ElapsedMS < 0 || len(v.Entries) > MaxInitiativeEntries || v.Round < 0 || v.Round > 1000000000 || !RegionNumber(v.RoundSeconds) || v.RoundSeconds < 0 || v.RoundSeconds > 86400 {
 		return false
 	}
 	seen := make(map[string]bool, len(v.Entries))

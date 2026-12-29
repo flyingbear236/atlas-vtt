@@ -512,6 +512,8 @@ func (b *effectClockBatch) reconcilePointAuraEdit(scene *Scene, i int, before Ar
 				return err
 			}
 		}
+	} else if err := b.releaseRemovedCenters(); err != nil {
+		return err
 	}
 	return b.reconcileAreaScope(true, scope)
 }
@@ -521,7 +523,10 @@ func (b *effectClockBatch) reconcilePointAuraEdit(scene *Scene, i int, before Ar
 // A single pass only runs when a scene revision or a zone changes; the regular
 // scheduler calls it under the same server lock as actions and movement.
 func (b *effectClockBatch) reconcileAreaModifiers(force bool) error {
-	return b.reconcileAreaScope(force, nil)
+	if err := b.reconcileAreaScope(force, nil); err != nil {
+		return err
+	}
+	return b.flushAreaParents()
 }
 
 // Scope is safe when all other characters retain their current memberships.
@@ -536,6 +541,9 @@ func (b *effectClockBatch) reconcileAreaScope(force bool, scope map[string]bool)
 	}
 	if !b.sweeping && scope == nil {
 		if err := b.reconcileAuras(); err != nil {
+			return err
+		}
+		if err := b.releaseRemovedCenters(); err != nil {
 			return err
 		}
 	}
@@ -1334,6 +1342,7 @@ type effectClockBatch struct {
 	areaBefore            map[*Scene][]AreaEffect
 	areaReconciled        bool
 	areaMembershipChanged bool
+	areaParentsChanged    bool
 	combatTicks           int
 	clockTime             time.Time
 }
@@ -1363,6 +1372,7 @@ func (b *effectClockBatch) stage(c CharacterInstance) {
 	if !slices.EqualFunc(previous.TimedEffects, c.TimedEffects, func(a, b TimedEffect) bool {
 		return a.ID == b.ID && a.trackedLink() == b.trackedLink() && a.Source == b.Source
 	}) {
+		b.areaParentsChanged = b.areaParentsChanged || lostGroup(previous, c)
 		b.ss.indexEffectLinks(c.ID)
 	}
 	b.changed[c.ID] = false
@@ -1731,6 +1741,9 @@ func (b *effectClockBatch) advanceEffectClock(id string, end time.Time, interval
 		}
 	}
 	b.stage(c)
+	if err := b.flushAreaParents(); err != nil {
+		return err
+	}
 	if threatTick && !combat {
 		b.npcThreats.personal(b.ss, nil, id, end)
 	}
@@ -1746,11 +1759,17 @@ func (b *effectClockBatch) advanceEffectClock(id string, end time.Time, interval
 // An expired or failed area can only remove its own linked grants.
 // Avoid recomputing contacts for all other scenes during a clock wake.
 func (b *effectClockBatch) reconcileExpiry() error {
+	if err := b.flushAreaParents(); err != nil {
+		return err
+	}
 	if !b.areaMembershipChanged {
 		return nil
 	}
 	if b.ss.sim == nil || b.ss.areaModifiersDirty {
 		return b.reconcileAreaModifiers(true)
+	}
+	if err := b.releaseRemovedCenters(); err != nil {
+		return err
 	}
 	scope := map[string]bool{}
 	expired := map[string]bool{}

@@ -431,7 +431,7 @@ func captureAreaSource(frame *ExpressionFrame, def *compiledEffect) (capturedFie
 	return fields, nil
 }
 
-func (r *actionExecution) createArea(p *areaPlan, prefix string) error {
+func (r *actionExecution) createArea(p *areaPlan, prefix string, grant *effectGrantPlan) error {
 	carrierID := r.spatial.carrierID
 	centerCharacterID := r.spatial.actor.CharacterInstanceID
 	if carrierID != "" {
@@ -498,6 +498,13 @@ func (r *actionExecution) createArea(p *areaPlan, prefix string) error {
 		a.Aura = &auraBinding{auraRule: *p.aura, TokenID: carrierID, CharacterID: centerCharacterID}
 		if carrierID == "" {
 			a.Aura.PointPlayer = !r.session.auraNPC(r.spatial.actor)
+			a.Aura.Controller = r.spatial.actor.ID
+			if grant != nil && grant.group != "" {
+				a.Aura.ParentID = r.effectCharacter(source.CharacterID).activeEffectParent(r.registry, source, grant.effectID)
+				if a.Aura.ParentID == "" {
+					return errEffectParentEnded
+				}
+			}
 		}
 	}
 	recipients := a.recipients(scene, r.session.Ruleset.obstaclePlan)
@@ -782,6 +789,7 @@ func validateAreas(ss *Session) error {
 }
 
 type areaView struct {
+	Controller string `json:"controller,omitempty"`
 	areaForm
 	Heading       float64   `json:"heading,omitempty"`
 	AnchorTokenID string    `json:"anchorTokenId,omitempty"`
@@ -867,12 +875,16 @@ func areaVisibleToPlayer(ss *Session, scene *Scene, a AreaEffect, floor string, 
 }
 
 func projectAreas(ss *Session, scene *Scene, player bool, floor string, region *SceneRegion, views ...*peerVision) []areaView {
-	out := []areaView{}
-	now := time.Now()
 	var view *peerVision
 	if len(views) > 0 {
 		view = views[0]
 	}
+	return areasForPeer(ss, scene, player, floor, region, view, nil)
+}
+
+func areasForPeer(ss *Session, scene *Scene, player bool, floor string, region *SceneRegion, view *peerVision, p *peer) []areaView {
+	out := []areaView{}
+	now := time.Now()
 	for _, a := range scene.Areas {
 		if a.Aura != nil {
 			t, ok := a.auraSourceAt(scene, now)
@@ -902,6 +914,12 @@ func projectAreas(ss *Session, scene *Scene, player bool, floor string, region *
 			v.Paused = a.Paused || !a.Aura.active(ss.CombatSceneID == scene.ID)
 			if !player {
 				v.Aura = &a.Aura.auraRule
+			}
+			if a.Aura.Controller != "" && ss.Ruleset.actionPlans[a.ActionID].controlledArea {
+				t := scene.Tokens[a.Aura.Controller]
+				if t.ID != "" && t.CharacterInstanceID == a.Source.CharacterID && (!player || p != nil && peerCanControlToken(p, t) && tokenVisibleToPeer(p, t) && tokenInVision(p, scene, view, t) && t.FloorID == floor) {
+					v.Controller, v.ActionID, v.GeometryRevision = t.ID, a.ActionID, a.GeometryRevision
+				}
 			}
 		}
 		if !player || a.PublicPreview {
@@ -1058,7 +1076,7 @@ func (s *Server) publishAreaState(ss *Session, scene *Scene, presentation ...*ac
 
 func (s *Server) sendAreaState(ss *Session, scene *Scene, p *peer, presentation ...*actionJournalEntry) {
 	floor := currentFloorForPeer(p, scene)
-	areas := projectAreas(ss, scene, peerUsesPlayerProjection(p), floor, p.region, visionForPeer(ss, scene, p, floor))
+	areas := areasForPeer(ss, scene, peerUsesPlayerProjection(p), floor, p.region, visionForPeer(ss, scene, p, floor), p)
 	movementAreas := projectMovementAreas(ss, scene, floor, p.region, peerUsesPlayerProjection(p), areas)
 	message := map[string]any{"type": "areaState", "sceneId": scene.ID, "areas": trackAreaContours(p, areas, true), "movementAreas": movementAreas}
 	if len(presentation) != 0 {

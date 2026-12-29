@@ -461,6 +461,7 @@ func (b *rowBatch) combatRows(ss *Session) {
 // committed payments and poses. A timed voluntary decline continues the
 // maneuver. Expiry of the entire maneuver still interrupts it.
 func (s *Server) expireCombatManeuver(ss *Session, now time.Time) {
+	s.expireTurnOptions(ss, now)
 	h := ss.battle
 	if h == nil || h.Open == "" || ss.PendingActions[h.Open] != nil {
 		return

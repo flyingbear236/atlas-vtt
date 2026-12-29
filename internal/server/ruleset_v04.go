@@ -159,6 +159,12 @@ func decodeRulesetV04Stat(id string, fields *defs.RulesetFields) (defs.StatDefin
 			return def, fmt.Errorf("movement requires an integer resource")
 		}
 	}
+	if raw, exists := f["allow_aura_reset"]; exists {
+		enabled, ok := raw.(bool)
+		if !ok || enabled && (def.IsResource() || def.Type != "" && def.Type != defs.StatTypeInteger || f["default"] != int64(0)) {
+			return def, fmt.Errorf("allow_aura_reset must be boolean and requires a non-resource integer with default 0")
+		}
+	}
 	if raw, exists := f["turn_cost_percent"]; exists {
 		amount, ok := turnCostPercent(raw)
 		if !def.Movement || !ok || amount < 0 || amount > 100 {
@@ -553,7 +559,7 @@ func (s RulesetSnapshot) validateV04Apply(raw any, selector string, conditional 
 	return fmt.Errorf("apply.path %q must address an editable stat base or resource current", path)
 }
 
-func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector string) error {
+func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector string, internal bool) error {
 	if v, ok := fields["door"]; ok && (selector != "select(door)" || v != "open" && v != "close") {
 		return fmt.Errorf("door requires select(door) and open or close")
 	}
@@ -581,10 +587,11 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 		if !effectAllowsApplication(effect, "action") {
 			return fmt.Errorf("effect %s does not allow action", ref)
 		}
-		if effect["movement_link"] != nil && selector != "select(character)" {
+		if effect["movement_link"] != nil && selector != "select(character)" && !(internal && selector == "self" && isFollowerEffect(s.Registry.Effects[effectReferenceID(ref)])) {
 			return fmt.Errorf("movement_link requires select(character)")
 		}
-		if selector == "select(object)" || selector == "select(point)" || selector == "select(door)" || selector == "source" {
+		area, _ := fields["area"].(map[string]any)
+		if selector == "select(object)" || selector == "select(point)" && (area["aura"] == nil || g["group"] == nil || g["when"] != nil) || selector == "select(door)" || selector == "source" {
 			return fmt.Errorf("grant requires a character recipient")
 		}
 		if err := validateEffectGrant(g, s); err != nil {
@@ -592,6 +599,9 @@ func (s RulesetSnapshot) validateV04Consequences(fields map[string]any, selector
 		}
 	}
 	if raw, ok := fields["remove_effect"]; ok {
+		if table, ok := raw.(map[string]any); ok && table["from_any"] == true && selector != "self" {
+			return fmt.Errorf("remove_effect.from_any requires self")
+		}
 		if selector != "" && selector != "self" && selector != "select(character)" {
 			return fmt.Errorf("remove_effect requires a character recipient")
 		}
@@ -705,6 +715,11 @@ func (s RulesetSnapshot) validateV04Action(action *defs.RulesetFields, hasExecut
 			return fmt.Errorf("turn_order cost requires off_turn = true")
 		}
 	}
+	if raw, exists := f["at"]; exists {
+		if !executable || raw != "turn_start" && raw != "turn_end" || f["turn_prompt"] != nil || f["turn_order"] != nil || f["off_turn"] == true || f["reaction"] != nil || f["call_only"] == true {
+			return fmt.Errorf("at requires turn_start or turn_end on a direct own-turn action")
+		}
+	}
 	if raw, exists := f["turn_prompt"]; exists {
 		if !executable || selector != "" || f["steps"] != nil || f["reaction"] != nil || f["call_only"] == true {
 			return fmt.Errorf("turn_prompt requires a direct actor-only action")
@@ -782,14 +797,14 @@ func (s RulesetSnapshot) validateV04Action(action *defs.RulesetFields, hasExecut
 		}
 		for i, step := range steps {
 			if step.kind == "apply" {
-				if err := s.validateV04Consequences(step.fields, selector); err != nil {
+				if err := s.validateV04Consequences(step.fields, selector, false); err != nil {
 					return fmt.Errorf("steps.%d: %w", i, err)
 				}
 			}
 		}
 		return nil
 	}
-	if err := s.validateV04Consequences(f, selector); err != nil {
+	if err := s.validateV04Consequences(f, selector, f["call_only"] == true); err != nil {
 		return err
 	}
 	if raw, exists := f["outcomes"]; exists {
@@ -798,7 +813,7 @@ func (s RulesetSnapshot) validateV04Action(action *defs.RulesetFields, hasExecut
 			return err
 		}
 		for i, fields := range tables {
-			if err := s.validateV04Consequences(fields, selector); err != nil {
+			if err := s.validateV04Consequences(fields, selector, f["call_only"] == true); err != nil {
 				return fmt.Errorf("outcomes.%d: %w", i, err)
 			}
 		}

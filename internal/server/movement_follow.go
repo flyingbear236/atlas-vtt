@@ -34,7 +34,7 @@ func (ss *Session) incomingFollower(scene *Scene, token Token, read func(string)
 		if rule == nil || !rule.follow || !e.activeAddressed() || e.MovementLink.Scene != scene.ID || e.MovementLink.Recipient != token.ID {
 			continue
 		}
-		source := scene.Tokens[e.MovementLink.Source]
+		source := e.linkSource(scene, time.Time{})
 		if source.ID != "" && source.FloorID == token.FloorID && source.CharacterInstanceID == e.Source.CharacterID {
 			return e
 		}
@@ -101,6 +101,9 @@ func (ss *Session) checkFollowerChain(scene *Scene, address movementLinkAddress,
 	if ss.incomingFollower(scene, passenger, read).ID != "" {
 		return errLinkOccupied
 	}
+	if address.AreaID != "" {
+		return nil
+	} // A free center has no positional parent.
 	// Each passenger has a single positional parent. Walk only that chain.
 	seen := map[string]bool{passenger.ID: true}
 	for current := holder; current.ID != ""; {
@@ -109,7 +112,7 @@ func (ss *Session) checkFollowerChain(scene *Scene, address movementLinkAddress,
 		}
 		seen[current.ID] = true
 		parent := ss.incomingFollower(scene, current, read)
-		if parent.ID == "" {
+		if parent.ID == "" || parent.MovementLink.AreaID != "" {
 			break
 		}
 		current = scene.Tokens[parent.MovementLink.Source]
@@ -124,10 +127,15 @@ func (r *actionExecution) checkDirectCapacity(scene *Scene, plan compiledAction,
 	if !plan.movementLink || g == nil || g.when != nil {
 		return nil
 	}
-	return r.checkFollowerCapacity(scene, actorToken, g.effectID)
+	return r.checkFollowerCapacity(scene, actorToken, g.effectID, "")
 }
 
-func (r *actionExecution) checkFollowerCapacity(scene *Scene, actorToken, effect string) error {
+func (r *actionExecution) linkConflict(err error) {
+	r.result.Messages = append(r.result.Messages, err.Error()+". Положение определяет ведущий.")
+	r.result.messageTemplates = append(r.result.messageTemplates, &actionMessage{})
+}
+
+func (r *actionExecution) checkFollowerCapacity(scene *Scene, actorToken, effect, areaID string) error {
 	rule := r.registry.mechanics.effects[effect].movementLink
 	if rule == nil || rule.capacity == 0 {
 		return nil
@@ -138,7 +146,7 @@ func (r *actionExecution) checkFollowerCapacity(scene *Scene, actorToken, effect
 		for _, e := range c.TimedEffects {
 			a := e.MovementLink
 			if e.EffectID == effect && e.Source.CharacterID == holder.CharacterInstanceID && e.activeAddressed() &&
-				a != nil && a.Scene == scene.ID && a.Source == holder.ID {
+				a != nil && a.Scene == scene.ID && a.Source == holder.ID && a.AreaID == areaID {
 				remaining--
 				if remaining == 0 {
 					return false
@@ -169,8 +177,12 @@ type followerMoves struct {
 // Use the linked-effect index, visiting only dependents of the moving tokens.
 // The full group translates by the same vector, leaving its offsets intact.
 func (ss *Session) followerPaths(scene *Scene, from Token, to geom.ScenePoint, limits tokenMovementLimits, at time.Time, placement bool) ([]auraPath, error) {
+	return ss.linkedPaths(scene, from, to, limits, at, placement, "")
+}
+
+func (ss *Session) translatedFollowers(scene *Scene, from Token, to geom.ScenePoint, at time.Time, areaID string) ([]auraPath, map[string]bool, error) {
 	if len(ss.followersBySource[from.CharacterInstanceID]) == 0 || auraPoint(from) == to {
-		return nil, nil
+		return nil, nil, nil
 	}
 	dx, dy := to.X-from.X, to.Y-from.Y
 	var paths []auraPath
@@ -181,7 +193,7 @@ func (ss *Session) followerPaths(scene *Scene, from Token, to geom.ScenePoint, l
 			for _, e := range ss.CharacterInstances[recipient].TimedEffects {
 				rule := ss.movementLinkRule(e)
 				if rule == nil || !rule.follow || !e.activeAddressed() || e.Source.CharacterID != source.CharacterInstanceID ||
-					e.MovementLink.Scene != scene.ID || e.MovementLink.Source != source.ID {
+					e.MovementLink.Scene != scene.ID || e.MovementLink.AreaID != areaID || areaID == "" && e.MovementLink.Source != source.ID {
 					continue
 				}
 				passenger := scene.tokenAt(e.MovementLink.Recipient, at)
@@ -192,7 +204,7 @@ func (ss *Session) followerPaths(scene *Scene, from Token, to geom.ScenePoint, l
 					members = map[string]bool{from.ID: true}
 				}
 				if members[passenger.ID] {
-					return nil, errLinkCycle
+					return nil, nil, errLinkCycle
 				}
 				members[passenger.ID] = true
 				next := passenger
@@ -204,6 +216,15 @@ func (ss *Session) followerPaths(scene *Scene, from Token, to geom.ScenePoint, l
 			break
 		}
 		source = paths[i].From
+		areaID = ""
+	}
+	return paths, members, nil
+}
+
+func (ss *Session) linkedPaths(scene *Scene, from Token, to geom.ScenePoint, limits tokenMovementLimits, at time.Time, placement bool, areaID string) ([]auraPath, error) {
+	paths, members, err := ss.translatedFollowers(scene, from, to, at, areaID)
+	if err != nil {
+		return nil, err
 	}
 	for _, path := range paths {
 		p, q := auraPoint(path.From), auraPoint(path.To)

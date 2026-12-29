@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	defs "planar/internal/definition"
@@ -80,8 +81,7 @@ type maneuverAnswer struct {
 const maxManeuverBoundaries = 256
 const waitingManeuverIssue = "Манёвр приостановлен. Сначала разрешите проверку или завершите манёвр"
 
-func combatAuraPeriod(scene *Scene) (string, string) {
-	v := scene.Initiative
+func combatAuraPeriod(v maptools.InitiativeState) (string, string) {
 	return v.TurnID, strconv.FormatInt(v.ElapsedMS, 10) + ":" + strconv.Itoa(v.Round)
 }
 
@@ -406,6 +406,7 @@ func (b *effectClockBatch) applyMovementGrants(scene *Scene, from Token, added [
 // One transaction publishes the endpoint of all executed automatic segments.
 func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []auraEvent, reactions []preparedEvent) (Token, error) {
 	m := b.maneuver
+	areaID := m.areaID()
 	b.sweeping = true
 	defer func() { b.sweeping = false }()
 	if events == nil {
@@ -414,7 +415,15 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 		if m.Cause != nil {
 			reason = m.Cause.Kind
 		}
-		events = b.ss.auraEvents(scene, &path, reason)
+		if areaID != "" {
+			var err error
+			events, err = b.centerEvents(scene, path, false)
+			if err != nil {
+				return from, err
+			}
+		} else {
+			events = b.ss.auraEvents(scene, &path, reason)
+		}
 	}
 	atBoundary := m.Boundary
 	m.Boundary = nil
@@ -427,7 +436,7 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 	}
 	limits := tokenMovementLimits{presets: b.ss.Ruleset.obstaclePlan, ignoreObstacles: m.IgnoreObstacles}
 	base := m.Fraction
-	if reactions == nil {
+	if reactions == nil && areaID == "" {
 		reactions = b.reactionEvents(scene, auraPath{From: from, To: m.Path.To})
 	}
 	// Deferred entries follow all interceptions and actual contacts at
@@ -459,19 +468,26 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 		if m.Cause != nil {
 			cause = m.Cause.Kind
 		}
-		if err := b.ss.checkMovementLinks(scene, from, auraPoint(end), cause, b.clockTime); err != nil {
-			m.Stopped = true
-			b.reactionNotice(scene, m.Author, "Манёвр остановлен. "+err.Error())
-			return from, b.validateAuraMove()
+		if areaID == "" {
+			if err := b.ss.checkMovementLinks(scene, from, auraPoint(end), cause, b.clockTime); err != nil {
+				m.Stopped = true
+				b.reactionNotice(scene, m.Author, "Манёвр остановлен. "+err.Error())
+				return from, b.validateAuraMove()
+			}
 		}
-		followers, err := b.ss.followerPaths(scene, from, auraPoint(end), limits, b.clockTime, false)
+		followers, err := b.ss.linkedPaths(scene, from, auraPoint(end), limits, b.clockTime, false, areaID)
 		if err != nil {
 			m.Stopped = true
 			b.reactionNotice(scene, m.Author, "Манёвр остановлен. "+err.Error())
 			return from, b.validateAuraMove()
 		}
 		start := m.Fraction
-		actual, err := b.payManeuver(scene, from, goal)
+		actual := goal
+		if areaID != "" {
+			m.Fraction = goal
+		} else {
+			actual, err = b.payManeuver(scene, from, goal)
+		}
 		if err != nil {
 			return from, err
 		}
@@ -482,24 +498,31 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 				return from, err
 			}
 		}
-		if m.Cause != nil && !scene.movementDestinationFreeAt(from, auraPoint(end), b.clockTime, followers...) {
+		if m.Cause != nil && areaID == "" && !scene.movementDestinationFreeAt(from, auraPoint(end), b.clockTime, followers...) {
 			return from, errRuleMovement
+		}
+		if areaID != "" {
+			if err := b.stageCenter(scene, end); err != nil {
+				return from, err
+			}
 		}
 		if err := b.stageFollowers(scene, followers, false); err != nil {
 			return from, err
 		}
-		if m.Phase == "" {
-			b.sight.record(b.ss, scene, auraPath{from, end}, start, actual)
-		}
-		if err := b.maneuverStaticPrefix(scene, from, end, start); err != nil {
-			return from, err
-		}
-		// Commit static memberships at the actual endpoint, including
-		// pauses and affordable prefixes. Future segments stay untouched.
-		if len(scene.Areas) != 0 {
-			boundary, transit := b.ss.realtimeAreaEntries(scene, from, end)
-			if err := b.reconcileRealtimeMove(scene, from, end, boundary, transit); err != nil {
+		if areaID == "" {
+			if m.Phase == "" {
+				b.sight.record(b.ss, scene, auraPath{from, end}, start, actual)
+			}
+			if err := b.maneuverStaticPrefix(scene, from, end, start); err != nil {
 				return from, err
+			}
+			// Commit static memberships at the actual endpoint, including
+			// pauses and affordable prefixes. Future segments stay untouched.
+			if len(scene.Areas) != 0 {
+				boundary, transit := b.ss.realtimeAreaEntries(scene, from, end)
+				if err := b.reconcileRealtimeMove(scene, from, end, boundary, transit); err != nil {
+					return from, err
+				}
 			}
 		}
 		if len(m.Stops) >= maxManeuverBoundaries {
@@ -529,7 +552,17 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 		if stop, err := b.applyManeuverBoundary(scene, end, events[:n]); stop || err != nil {
 			return end, err
 		}
-		events = events[n:]
+		// An automatic grant can turn a stationary candidate into a
+		// passenger. Discard its former, now fictitious exit.
+		if areaID != "" && goal < 1 && slices.ContainsFunc(events[:n], func(e auraEvent) bool { return e.Enter && b.ss.areaPassenger(areaID, e.Target) }) {
+			base = goal
+			events, err = b.centerEvents(scene, auraPath{end, m.Path.To}, false)
+			if err != nil {
+				return end, err
+			}
+		} else {
+			events = events[n:]
+		}
 		if blocked, err := b.blockedDuringMove(end); blocked || err != nil {
 			m.Stopped = blocked
 			if err != nil {
@@ -558,12 +591,12 @@ func (b *effectClockBatch) applyManeuverBoundary(scene *Scene, at Token, events 
 		if !ok {
 			continue
 		}
-		source, ok := a.auraSource(scene)
+		source, ok := a.auraSourceAt(scene, b.clockTime)
 		if !ok || source.ID != e.Source.ID {
 			continue
 		}
-		target := scene.Tokens[e.Target.ID]
-		if source.ID == at.ID {
+		target := scene.tokenAt(e.Target.ID, b.clockTime)
+		if source.ID == at.ID && (at.ID != "" || a.ID == m.areaID()) {
 			source = at
 		}
 		if target.ID == at.ID {
@@ -589,6 +622,9 @@ func (b *effectClockBatch) applyManeuverBoundary(scene *Scene, at Token, events 
 		if err != nil {
 			return false, err
 		}
+		if at.ID != "" && target.ID == at.ID && changed && e.Enter && b.ss.areaPassenger(a.ID, target) {
+			blocked = true
+		}
 		// Only combat has a resumable choice. A real-time passage uses
 		// the same automatic contact as ordinary real-time movement.
 		if m.Wait != nil || b.ss.CombatSceneID == scene.ID && changed && ready && a.Aura.Continuation == "choice" && !blocked && m.Fraction < 1 {
@@ -596,7 +632,7 @@ func (b *effectClockBatch) applyManeuverBoundary(scene *Scene, at Token, events 
 				m.Version++
 				m.Choice = true
 			}
-			if m.Fraction == 1 {
+			if m.Fraction == 1 || m.areaID() != "" {
 				m.Boundary = slices.Clone(events[i+1:])
 			}
 			return true, b.validateAuraMove()
@@ -659,7 +695,11 @@ func (b *effectClockBatch) answerManeuverWithServer(scene *Scene, p *peer, c Com
 	m.Stops = slices.Clone(saved.Stops)
 	m.ReactionSeen = slices.Clone(saved.ReactionSeen)
 	m.ReactionBoundary = slices.Clone(saved.ReactionBoundary)
-	from := scene.Tokens[m.Path.From.ID]
+	from := m.currentPose(scene)
+	if m.areaID() != "" {
+		cause := *m.Cause
+		m.Cause = &cause
+	}
 	gm := memberIsGM(p.member) && !p.playerPreview
 	if m.Wait != nil && m.Wait.Reaction != nil {
 		if deadline := m.Wait.Reaction.Deadline; !deadline.IsZero() && (b.ss.sceneMode(scene.ID) == frozenTime || !b.ss.gameNow(scene.ID, c.at).Before(deadline) && answer.Choice != "decline") {
@@ -708,10 +748,24 @@ func (b *effectClockBatch) answerManeuverWithServer(scene *Scene, p *peer, c Com
 			return from, nil
 		}
 		policy = m.Wait.Policy
+		if m.areaID() != "" && !m.canResume(b.ss, scene, from) {
+			m.Wait = nil
+			m.Stopped = true
+			return from, nil
+		}
 		if err := b.resolveAuraAction(scene, m.Wait.Event, a.Aura.Action, p.member, rng); err != nil {
 			return from, err
 		}
 		m.Wait = nil
+		// All entrants have reached this boundary. Stopping the remaining
+		// path must not suppress a simultaneous recipient's mandatory roll.
+		if m.areaID() != "" && len(m.Boundary) != 0 {
+			events := m.Boundary
+			m.Boundary = nil
+			if stop, err := b.applyManeuverBoundary(scene, from, events); stop || err != nil {
+				return from, err
+			}
+		}
 	}
 	if m.Phase == "contact" {
 		t := scene.Tokens[scene.Initiative.Active]
@@ -726,7 +780,7 @@ func (b *effectClockBatch) answerManeuverWithServer(scene *Scene, p *peer, c Com
 	if err != nil {
 		return from, err
 	}
-	if policy == "stop" || blocked || !m.canResume(b.ss, scene, from) {
+	if policy == "stop" || blocked || !m.canResume(b.ss, scene, from) || m.areaID() == "" && saved.Wait != nil && b.ss.areaPassenger(saved.Wait.Event.AreaID, from) {
 		m.Stopped = true
 		return from, nil
 	}
@@ -746,10 +800,16 @@ func (m *combatManeuver) canResume(ss *Session, scene *Scene, from Token) bool {
 	}
 	if m.Cause != nil {
 		reg, err := ss.movementRegistry()
+		if m.areaID() != "" {
+			a, ok := findAura(scene, m.areaID())
+			if !ok || !a.canMoveCenter(ss, scene, actor, ss.Ruleset.actionPlans[m.Cause.Action].movement, m.Cause.AreaRevision) || !memberIsGM(author) && !a.Visible {
+				return false
+			}
+		}
 		if err != nil || !grantedReaction(ss.CharacterInstances[m.Cause.Actor], reg, ActionSource{ActionID: m.Cause.Action, SourceID: m.Cause.Source}) ||
 			actor.CharacterInstanceID != m.Cause.Actor || actor.FloorID != from.FloorID ||
 			from.Hidden && !memberIsGM(author) ||
-			!scene.movementDestinationFreeAt(from, auraPoint(m.Path.To), time.Time{}) || !m.canContinueWalk(ss, scene, author, actor) {
+			m.areaID() == "" && !scene.movementDestinationFreeAt(from, auraPoint(m.Path.To), time.Time{}) || !m.canContinueWalk(ss, scene, author, actor) {
 			return false
 		}
 	}
@@ -794,6 +854,9 @@ func (b *effectClockBatch) turnAuraEvents(scene *Scene, t Token, phase string) e
 	var events []auraEvent
 	for _, a := range scene.Areas {
 		if a.Aura == nil || a.Paused || !a.Aura.active(true) || !a.Aura.hasTrigger(phase) || !a.Aura.Contacts[t.CharacterInstanceID].Inside {
+			continue
+		}
+		if b.ss.Ruleset.actionPlans[a.Aura.Action].movementLink && !b.ss.areaPassenger(a.ID, t) {
 			continue
 		}
 		if source, ok := a.auraSource(scene); ok {
@@ -880,7 +943,11 @@ func (b *effectClockBatch) initiativeWithAuras(scene *Scene, cmd *maptools.Initi
 	if cmd.Operation == "announceEvent" {
 		return old, b.announceEvent(scene, cmd.EventID)
 	}
-	if !scene.hasAuras() {
+	if cmd.SkipVersion != 0 && (cmd.Operation != "next" || old.Window != "turn_end" || cmd.SkipVersion != old.WindowVersion || cmd.TurnID != old.TurnID) ||
+		cmd.Operation == "next" && old.Window == "turn_end" && cmd.SkipVersion == 0 {
+		return old, errTurnActionUnavailable
+	}
+	if !scene.hasAuras() && old.Window == "" && !old.HasTurnEnd {
 		next, err := b.initiative(scene, cmd, now)
 		if err == nil && cmd.Operation == "end" {
 			scene.Maneuver = nil
@@ -892,14 +959,26 @@ func (b *effectClockBatch) initiativeWithAuras(scene *Scene, cmd *maptools.Initi
 		return old, errRequiredTurnAction
 	}
 	if b.ss.CombatSceneID == scene.ID && old.Active != "" && !slices.Contains(old.Acted, scene.Tokens[old.Active].CharacterInstanceID) && (cmd.Operation == "next" || cmd.Operation == "remove" && old.Active == cmd.TokenID) {
+		endOptions := cmd.Operation == "next" && cmd.SkipVersion == 0 && old.HasTurnEnd
+		if b.ss.sceneMode(scene.ID) == frozenTime {
+			return old, fmt.Errorf("симуляция сцены приостановлена")
+		}
+		old.Window = ""
 		if err := b.turnAuraEvents(scene, scene.Tokens[old.Active], "turn_end"); err != nil {
 			return old, err
 		}
 		if b.maneuver != nil && b.maneuver.Wait != nil {
+			b.maneuver.EndTurnAfterChecks = endOptions
 			scene.Maneuver = b.maneuver
 			return old, nil
 		}
 		b.maneuver = nil
+		if endOptions && len(b.ss.turnOptions(scene, "turn_end", false)) != 0 {
+			old.Window = "turn_end"
+			old.WindowVersion++
+			old.WindowDeadline = b.ss.gameNow(scene.ID, now).Add(actionStepLifetime).UnixMilli()
+			return old, nil
+		}
 	}
 	next, err := b.initiative(scene, cmd, now)
 	if err != nil {
@@ -928,6 +1007,19 @@ func (b *effectClockBatch) initiativeWithAuras(scene *Scene, cmd *maptools.Initi
 		}
 		return next, nil
 	}
+	if next.TurnID != old.TurnID {
+		turn, round := combatAuraPeriod(next)
+		for i, a := range scene.Areas {
+			if a.Aura == nil || a.Aura.Limit == "" {
+				continue
+			}
+			for cid, c := range a.Aura.Contacts {
+				if !c.keep(a.Aura.auraRule, b.auraClock(scene, a), true, turn, round) {
+					delete(b.mutableAura(scene, i).Contacts, cid)
+				}
+			}
+		}
+	}
 	if initiativeEdges(scene, old, next).turnStart != "" && b.ss.CombatSceneID == scene.ID {
 		scene.Initiative = next
 		if err := b.turnAuraEvents(scene, scene.Tokens[next.Active], "turn_start"); err != nil {
@@ -945,6 +1037,7 @@ func (b *effectClockBatch) initiativeWithAuras(scene *Scene, cmd *maptools.Initi
 func (b *effectClockBatch) endPreparedTurn(scene *Scene) error {
 	b.maneuver = nil
 	scene.Maneuver = nil
+	scene.Initiative.Window = ""
 	next, err := b.initiativeWithAuras(scene, &maptools.InitiativeCommand{Operation: "next"}, b.clockTime)
 	if err != nil {
 		return err
@@ -994,7 +1087,7 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 		return nil
 	}
 	gm := memberIsGM(p.member) && !p.playerPreview
-	t := scene.Tokens[m.Path.From.ID]
+	t := m.currentPose(scene)
 	out := &maneuverView{Step: m.step()}
 	if m.Author == p.member.ID && m.Phase == "" {
 		out.Paid = m.Paid
@@ -1074,6 +1167,13 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 			out.Reason = "Пройденный участок сохранён. Без ответа движение закончится здесь."
 			if !out.CanResume {
 				out.Reason = "Условия изменились. Продолжить путь нельзя"
+			} else if m.areaID() != "" {
+				names := m.visiblePassengers(ss, scene, p, v, gm)
+				if len(names) == 1 {
+					out.Reason += " С областью переместится " + names[0] + "."
+				} else if len(names) > 1 {
+					out.Reason += " С областью переместятся " + strings.Join(names, ", ") + "."
+				}
 			}
 		}
 		if m.Wait != nil {
@@ -1113,6 +1213,9 @@ func projectManeuver(ss *Session, scene *Scene, p *peer, v *peerVision) *maneuve
 				action := ss.Ruleset.Registry.Actions[m.Wait.Action]
 				out.Name = action.Name
 				out.Reason = "Контакт с областью. " + action.Description
+				if m.Phase == "turn_end" {
+					out.Reason = "Конец хода. " + action.Description
+				}
 				if action.Description == "" {
 					out.Reason += "Бросок без затрат."
 				}
@@ -1155,8 +1258,12 @@ func validateManeuvers(ss *Session) error {
 		if m == nil {
 			continue
 		}
+		validSource := scene.Tokens[m.Path.From.ID].ID != ""
+		if m.areaID() != "" {
+			validSource = m.Path.From.ID == "" && m.Path.To.ID == "" && scene.Tokens[m.Cause.ActorToken].ID != "" && defs.ValidateID(m.areaID()) == nil && m.Cause.Payer == ""
+		}
 		if ss.CombatSceneID != scene.ID || m.ID == "" || m.Version == 0 || m.Choice == (m.Wait != nil) ||
-			m.Turn == "" || scene.Tokens[m.Path.From.ID].ID == "" || !geom.ValidNumber(m.Fraction) || m.Fraction < 0 || m.Fraction > 1 ||
+			m.Turn == "" || !validSource || !geom.ValidNumber(m.Fraction) || m.Fraction < 0 || m.Fraction > 1 ||
 			len(m.RawCost) > 4096 || len(m.Stops) > maxManeuverBoundaries || len(m.Seen) > maxSpatialGrants || len(m.Boundary) > maxManeuverBoundaries || len(m.ReactionSeen) > maxManeuverBoundaries || len(m.ReactionBoundary) > maxPreparedActions ||
 			m.Paid < 0 || m.Paid > defs.MaxSafeInteger {
 			return fmt.Errorf("invalid stored maneuver on scene %s", scene.ID)

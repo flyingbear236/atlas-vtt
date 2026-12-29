@@ -567,8 +567,8 @@ func validateActionCallCandidate(parent, child compiledAction, call *actionCall,
 	if child.movement != nil {
 		return fmt.Errorf("action.%s with movement requires a direct command", candidate.actionID)
 	}
-	if child.turnPrompt != "" {
-		return fmt.Errorf("action.%s with turn_prompt requires a direct command", candidate.actionID)
+	if child.turnPrompt != "" || child.turnAt != "" {
+		return fmt.Errorf("action.%s with turn_prompt or at requires a direct command", candidate.actionID)
 	}
 	if child.reaction != nil && child.reaction.Only {
 		return fmt.Errorf("reaction-only action cannot be called as a subaction")
