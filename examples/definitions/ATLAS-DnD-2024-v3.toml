@@ -2812,8 +2812,9 @@ ui = {tab="actions", section="Тактика", view="list"}
 modes.use = {name="Выбрать цель", cost={act=1}, requirements=[{when="stat.hp.can_act", message="Исполнитель не может действовать."}]}
 steps = [
   {id="target", kind="target", next="save"},
-  {id="save", kind="roll", next="result", name="Страх рубежа · Мудрость", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="12", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
-  {id="result", kind="apply", next="done", grant={effect="effect.ward_dread", expires={at="turn_end", of="recipient", skip_current=true}, group="ward_dread", when="NOT result.saved"}, message="{target.name} · Спасбросок Мудрости {result.save} против 12. При провале нельзя приближаться к источнику."},
+  {id="save", kind="roll", next="result", name="Страх рубежа · Мудрость", description="Обязательный спасбросок без затрат. При провале до конца вашего следующего хода нельзя добровольно приближаться к магу. Можно отступить или остаться на месте.", formula="1d20 + target.stat.trained_wis.bonus", roll_info={kind="save", face=true}, check={role="target", threshold="12", success="saved", reroll={role="target", when="loss", mode="replace", resource="heroic", amount=1}, bonus={stat="inspired", sides=6}}},
+  {id="result", kind="branch", cases=[{id="saved", name="Успех", when="result.saved", next="done", message="{target.name} сопротивляется страху. Нового ограничения нет."}], otherwise={id="afraid", name="Провал", next="dread"}},
+  {id="dread", kind="apply", next="done", grant={effect="effect.ward_dread", expires={at="turn_end", of="recipient", skip_current=true}, group="ward_dread"}, message="{target.name} под действием страха. До конца следующего хода нельзя добровольно приближаться к магу."},
   {id="done", kind="finish"}
 ]
 
@@ -2923,7 +2924,7 @@ message = "{target.name} следует за держателем. Кислот�
 
 [action.release_swallowed]
 name = "Выпустить изнутри"
-description = "ГМ выбирает конкретную жертву. Связь и кислотный вред прекратятся сразу. ГМ учитывает фактические потери от этой жертвы в текущем интервале и при необходимости размещает её обычным перемещением."
+description = "ГМ вручную суммирует фактическую потерю хитов червя от одной жертвы за согласованный интервал. При пороге 12 выберите эту жертву. Связь и кислотный вред прекратятся сразу. Место выхода определяет ГМ."
 target = "select(character)"
 target_when = "target.effect.swallowed.from_actor"
 spatial = false

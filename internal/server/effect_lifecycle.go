@@ -64,6 +64,12 @@ func (ss *Session) indexEffectLinks(recipient string) {
 		return
 	}
 	for _, source := range previous {
+		if followers := ss.followersBySource[source]; followers != nil {
+			delete(followers, recipient)
+			if len(followers) == 0 {
+				delete(ss.followersBySource, source)
+			}
+		}
 		delete(ss.effectLinks[source], recipient)
 		if len(ss.effectLinks[source]) == 0 {
 			delete(ss.effectLinks, source)
@@ -79,6 +85,17 @@ func (ss *Session) indexEffectLinks(recipient string) {
 			continue
 		}
 		source := e.Source.CharacterID
+		// Moving a singer or the caster of a party-wide ward must not
+		// enumerate all listeners or wards on each position sample.
+		if rule := ss.movementLinkRule(e); rule != nil && rule.follow {
+			if ss.followersBySource == nil {
+				ss.followersBySource = map[string]map[string]bool{}
+			}
+			if ss.followersBySource[source] == nil {
+				ss.followersBySource[source] = map[string]bool{}
+			}
+			ss.followersBySource[source][recipient] = true
+		}
 		if ss.effectLinks[source] == nil {
 			ss.effectLinks[source] = map[string]bool{}
 		}
@@ -321,7 +338,14 @@ func (r *actionExecution) removeAddressedEffect(effectID string) {
 	}
 	source := r.effectSource()
 	r.clearTimedEffects(recipient.CharacterID, func(e TimedEffect) bool {
-		return e.EffectID == effectID && e.Source == source && e.AreaID == ""
+		if e.EffectID != effectID || e.Source != source || e.AreaID != "" {
+			return false
+		}
+		if rule := r.session.movementLinkRule(e); rule != nil && rule.follow && r.request.TargetTokenID != "" {
+			a := e.MovementLink
+			return a.Scene == r.plan.SceneID && a.Source == r.request.ActorTokenID && a.Recipient == r.request.TargetTokenID
+		}
+		return true
 	})
 }
 

@@ -422,7 +422,7 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 			b.reactionNotice(scene, m.Author, "Манёвр остановлен. "+err.Error())
 			return from, b.validateAuraMove()
 		}
-		followers, err := b.ss.followerPaths(scene, from, auraPoint(end), limits, b.clockTime, b.followers.poses, false)
+		followers, err := b.ss.followerPaths(scene, from, auraPoint(end), limits, b.clockTime, false)
 		if err != nil {
 			m.Stopped = true
 			b.reactionNotice(scene, m.Author, "Манёвр остановлен. "+err.Error())
@@ -435,7 +435,7 @@ func (b *effectClockBatch) advanceManeuver(scene *Scene, from Token, events []au
 		}
 		end = m.Path.at(actual)
 		if actual < goal && len(followers) != 0 {
-			followers, err = b.ss.followerPaths(scene, from, auraPoint(end), limits, b.clockTime, b.followers.poses, false)
+			followers, err = b.ss.followerPaths(scene, from, auraPoint(end), limits, b.clockTime, false)
 			if err != nil {
 				return from, err
 			}

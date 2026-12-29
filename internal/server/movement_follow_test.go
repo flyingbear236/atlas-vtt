@@ -2,11 +2,13 @@ package server
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"planar/internal/board"
+	geom "planar/internal/geometry"
 	"planar/internal/maptools"
 	"planar/internal/testutil"
 )
@@ -127,9 +129,21 @@ func TestFollowingLinkWorm(t *testing.T) {
 			t.Fatal(got.Error)
 		}
 	}
+	alias := placeConditionToken(f, "radan-copy", "radan", "alice", 48, 48)
+	scene.rebuildRuntime()
+	rebuildCharacterReferences(ss)
+	if got := followAction(f, "gm", "release-alias", "release_swallowed", "use", worm, alias); got.Error == "" || !ss.movementLinkActive(a.CharacterInstanceID) {
+		t.Fatal("unlinked copy released a different token", got.Error)
+	}
 	// A third visible candidate is in range. The full carrier must refuse it.
 	if got := followAction(f, "gm", "over-capacity", "swallow_confirmed", "use", worm, outside); !strings.Contains(got.Error, errLinkCapacity.Error()) {
 		t.Fatal("capacity", got.Error)
+	}
+	gm := dndPeer(ss, scene, "gm", worm.ID)
+	s.sendActionTargets(ss, gm, Command{SceneID: scene.ID, Action: &ActionExecutionRequest{
+		CharacterID: worm.CharacterInstanceID, ActorTokenID: worm.ID, ActionID: "swallow_confirmed", ModeID: "use"}})
+	if msg := (<-gm.out).(map[string]any); msg["error"] != errLinkCapacity.Error() {
+		t.Fatal("picker did not explain full capacity", msg)
 	}
 	attack := ActionExecutionRequest{ActorTokenID: b.ID, CharacterID: b.CharacterInstanceID, ActionID: "weapon_shoot", ModeID: "use", SourceID: "bow_one",
 		TargetTokenID: outside.ID, Target: &ActionInstanceRef{CharacterID: outside.CharacterInstanceID}}
@@ -137,7 +151,24 @@ func TestFollowingLinkWorm(t *testing.T) {
 	if _, err := r1Prepare(f, "bob", &attack, nil); err == nil || !strings.Contains(err.Error(), errActionTargetRejected.Error()) {
 		t.Fatal("passenger can target outside", err)
 	}
-	gm := dndPeer(ss, scene, "gm", worm.ID)
+	if !ss.Ruleset.actionPlans["weapon_shoot"].needsAdmissionList(ss.CharacterInstances["iska"]) {
+		t.Fatal("a passenger needs the restricted picker")
+	}
+	shot := attack
+	shot.Target, shot.TargetTokenID = nil, ""
+	player := dndPeer(ss, scene, "bob", b.ID)
+	s.sendActionTargets(ss, player, Command{SceneID: scene.ID, Action: &shot})
+	offer := (<-player.out).(map[string]any)
+	blocked, _ := offer["effectBlocked"].([]string)
+	allowed, _ := offer["targets"].([]actionTargetOption)
+	if len(allowed) != 1 || allowed[0].TokenID != worm.ID || !slices.Contains(blocked, outside.ID) || !slices.Contains(blocked, a.ID) || slices.Contains(blocked, worm.ID) {
+		t.Fatal("an own-effect refusal must not distinguish the other passenger", offer)
+	}
+	inward := ActionExecutionRequest{ActorTokenID: outside.ID, CharacterID: "mira", ActionID: "bolt", ModeID: "use",
+		TargetTokenID: a.ID, Target: &ActionInstanceRef{CharacterID: a.CharacterInstanceID}}
+	if _, err := r1Prepare(f, "gm", &inward, nil); err == nil || !strings.Contains(err.Error(), errActionTargetRejected.Error()) || f.rng.next != 0 {
+		t.Fatal("ordinary picker bypassed inward restriction", err, f.rng.next)
+	}
 	move := exitMove(ss, scene, 1, 55)
 	left, _, err := movementBudget(ss.CharacterInstances[worm.CharacterInstanceID], reg, "movement")
 	if err != nil {
@@ -172,9 +203,15 @@ func TestFollowingLinkWorm(t *testing.T) {
 		t.Fatal("next tick reached the released passenger, or the remaining connection stopped", hp(a), hp(b))
 	}
 	batch := effectClockBatch{ss: ss, clockTime: now.Add(2 * time.Second)}
-	batch.reconcileMovementLinks(scene, scene.Tokens[worm.ID], Token{}, "")
-	if ss.movementLinkActive(b.CharacterInstanceID) {
+	if err := batch.reconcileMovementLinks(scene, scene.Tokens[worm.ID], Token{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if ss.movementLinkActive(b.CharacterInstanceID) || len(ss.followersBySource) != 0 {
 		t.Fatal("holder departure kept the periodic link")
+	}
+	batch.rollback()
+	if !ss.hasFollowers(worm.CharacterInstanceID, scene.ID, worm.ID) || !ss.movementLinkActive(b.CharacterInstanceID) {
+		t.Fatal("rollback lost the follower index")
 	}
 }
 
@@ -230,6 +267,20 @@ grant = {effect="effect.following", duration=-1}
 			passenger := placeConditionToken(f, "victim", "partner", "bob", 10, 13)
 			other := placeConditionToken(f, "second", "bystander", "gm", 6, 6)
 			setupConditionMap(f)
+			scene.ObstacleSettings.SpatialActions = false
+			sheet, err := characterSnapshotForMember(ss, ss.Members["alice"], "runner", 1)
+			if err != nil || sheet.Actions["attach"].V04.Values()["spatial"] != true ||
+				!findActionPreview(t, sheet.ActionPreviews, "attach").TargetAdmission {
+				t.Fatal("link without range must still select an exact token", err)
+			}
+			owner := dndPeer(ss, scene, "alice", holder.ID)
+			s.sendActionTargets(ss, owner, Command{SceneID: scene.ID, Action: &ActionExecutionRequest{
+				ActorTokenID: holder.ID, CharacterID: holder.CharacterInstanceID, ActionID: "attach"}})
+			msg := (<-owner.out).(map[string]any)
+			options, _ := msg["targets"].([]actionTargetOption)
+			if msg["spatial"] != true || len(options) != 2 || options[0].TokenID == "" || options[1].TokenID == "" {
+				t.Fatal("missing map candidates or self included", msg)
+			}
 			if got := followAction(f, "alice", "attach", "attach", "", holder, passenger); got.Error != "" {
 				t.Fatal(got.Error)
 			}
@@ -265,6 +316,58 @@ grant = {effect="effect.following", duration=-1}
 				t.Fatal("removing holder failed to free the passenger at the last legal pose")
 			}
 		})
+	}
+}
+
+func TestFollowingLinkSharedAreaEntry(t *testing.T) {
+	f := newDiceCommandFixture(t)
+	s, ss, scene := f.server, f.session, f.sceneA
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r1Install(t, f, loadWorkingDND(t, f, func(src string) string { return src + movementHazardRule }), "purple_worm", "radan")
+	holder := placeConditionToken(f, "token-a", "purple_worm", "gm", 50, 50)
+	a := placeConditionToken(f, "victim", "radan", "alice", 50, 52)
+	b := placeConditionToken(f, "passenger", "iska", "bob", 50, 48)
+	setupConditionMap(f)
+	for _, passenger := range []Token{a, b} {
+		if got := followAction(f, "gm", "carry-"+passenger.ID, "swallow_confirmed", "use", holder, passenger); got.Error != "" {
+			t.Fatal(got.Error)
+		}
+		r1Resource(f, passenger.CharacterInstanceID, "hp", 10)
+	}
+	batch := effectClockBatch{ss: ss, clockTime: time.Now()}
+	if err := batch.createManualArea(scene, &manualAreaRequest{
+		EffectID: "control_hazard", FloorID: holder.FloorID, Center: geom.ScenePoint{X: 56, Y: 50},
+		RadiusMeters: 1, Color: "#e2a36e", Visible: true, DurationMS: -1, TickAt: "immediate",
+	}, holder.FloorID, batch.clockTime); err != nil {
+		t.Fatal(err)
+	}
+	gm := dndPeer(ss, scene, "gm", holder.ID)
+	paths, err := ss.followerPaths(scene, holder, geom.ScenePoint{X: 56, Y: 50}, tokenMovementLimits{}, time.Now(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trial := effectClockBatch{ss: ss, clockTime: time.Now()}
+	if err := trial.stageFollowers(scene, paths, false); err != nil {
+		t.Fatal(err)
+	}
+	trial.rollback()
+	for _, passenger := range []Token{a, b} {
+		c := ss.CharacterInstances[passenger.CharacterInstanceID]
+		if scene.Tokens[passenger.ID].X != passenger.X || c.ResourceCurrent["hp"].Integer() != 10 || len(c.TimedEffects) != 1 {
+			t.Fatal("rollback left a partial group entry", passenger.ID)
+		}
+	}
+	for i, x := range []float64{56, 57} {
+		cmd := followMove(scene, holder, uint64(i+1), x, 50)
+		s.command(ss, gm, cmd)
+		s.command(ss, gm, cmd)
+		for _, passenger := range []Token{a, b} {
+			c := ss.CharacterInstances[passenger.CharacterInstanceID]
+			if scene.Tokens[passenger.ID].X != x || len(c.TimedEffects) != 2 || c.ResourceCurrent["hp"].Integer() != 9 {
+				t.Fatalf("shared entry at %g, %s: hp %d effects %d, %s", x, c.ID, c.ResourceCurrent["hp"].Integer(), len(c.TimedEffects), ss.Receipts["gm:follow"].Error)
+			}
+		}
 	}
 }
 
@@ -325,7 +428,10 @@ func TestBrowserFollowingLink(t *testing.T) {
 	setupConditionMap(f)
 	f.sceneA.MapTools.Calibration.MetersPerUnit = .03
 	f.server.mu.Unlock()
-	runRulesetBrowser(t, chrome, f.host.URL, f.gm, `async()=>{`+conditionBrowserSetup+`
+	run, capture := impactBrowserTools(t)
+	gm, _, closeGM := openRulesetBrowser(t, chrome, f.host.URL, f.gm)
+	defer closeGM()
+	run(gm, impactBrowserSetup+`
   await select('Тираннозавр');
   await action('grasp_confirmed','Тактика');
   window.dispatchEvent(new Event('pagehide'));
@@ -346,20 +452,43 @@ func TestBrowserFollowingLink(t *testing.T) {
    if(tab?.getAttribute('aria-selected')==='false')tab.click();
   },'periodic link');
   if(q('.rollbox .choices button'))throw Error('unexpected response window');
-  return true;
- }`)
+ `)
+	capture(gm, "gm-worm-link")
+	run(gm, `
+  const {select,action,q,wait,pick}=window.impactUI;
+  await select('Пурпурный червь');
+  await action('release_swallowed','Тактика');
+  window.dispatchEvent(new Event('pagehide'));
+  await wait(()=>q('.character-action-target-prompt').innerText.includes('Выберите доступную цель'),'release candidates');
+  await pick(585,300);
+  await wait(()=>q('.character-action-target-prompt').hidden,'release confirmed');
+  await select('Мира · жрица 1');
+  await wait(()=>q('#characterLayoutTabs [data-tab-id="effects"]'),'effects');
+  q('#characterLayoutTabs [data-tab-id="effects"]').click();
+  await wait(()=>![...document.querySelectorAll('.character-effect-row')].some(row=>row.textContent.includes('Внутри держателя')),'released');
+ `)
 	f.server.mu.Lock()
+	if f.session.movementLinkActive(inside.CharacterInstanceID) {
+		f.server.mu.Unlock()
+		t.Fatal("holder release did not commit")
+	}
 	holder.Hidden = true
 	f.sceneA.Tokens[holder.ID] = holder
 	f.sceneA.rebuildRuntime()
 	f.server.mu.Unlock()
-	runRulesetBrowser(t, chrome, f.host.URL, f.alice, `async()=>{`+conditionBrowserSetup+`
+	player, _, closePlayer := openRulesetBrowser(t, chrome, f.host.URL, f.alice)
+	defer closePlayer()
+	run(player, impactBrowserSetup+`
   await select('Радан');
   await click('#characterLayoutTabs [data-tab-id="effects"]');
   const row=await wait(()=>[...document.querySelectorAll('.character-effect-row')].find(row=>row.textContent.includes('Удерживается')),'active link');
   if(row.parentElement.querySelector('.character-effect-remove')||row.textContent.includes('Тираннозавр'))throw Error(row.textContent);
   row.click();
   await wait(()=>q('.character-effect-inspector:not([hidden])')?.textContent.includes('следует за держателем'),'link description');
+ `)
+	capture(player, "player-held")
+	run(player, `
+  const {click,q,wait,select}=window.impactUI;
   await click('#characterLayoutTabs [data-tab-id="actions"]');
   const escape=await wait(()=>{
    const card=q('#characterLayoutContent [data-action-id="common.escape_hold"] .character-source-roll-content');
@@ -373,8 +502,7 @@ func TestBrowserFollowingLink(t *testing.T) {
   await select('Радан');
   await click('#characterLayoutTabs [data-tab-id="effects"]');
   await wait(()=>![...document.querySelectorAll('.character-effect-row')].some(row=>row.textContent.includes('Удерживается')),'link removed');
-  return true;
- }`)
+ `)
 	f.server.mu.Lock()
 	defer f.server.mu.Unlock()
 	if f.session.movementLinkActive(victim.CharacterInstanceID) {

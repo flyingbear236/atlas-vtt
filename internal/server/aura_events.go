@@ -378,7 +378,7 @@ func (b *effectClockBatch) applyAuraMove(scene *Scene, path auraPath, events []a
 			return old, true, b.validateAuraMove()
 		}
 		limits := tokenMovementLimits{presets: b.ss.Ruleset.obstaclePlan}
-		followers, err := b.ss.followerPaths(scene, old, auraPoint(next), limits, b.clockTime, b.followers.poses, false)
+		followers, err := b.ss.followerPaths(scene, old, auraPoint(next), limits, b.clockTime, false)
 		if err != nil {
 			b.movementLinkStop = err
 			return old, true, b.validateAuraMove()

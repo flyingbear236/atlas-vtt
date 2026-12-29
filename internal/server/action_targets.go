@@ -2,6 +2,7 @@ package server
 
 import (
 	"cmp"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -128,6 +129,12 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 		response["targets"] = options
 		return
 	}
+	if plan.movementLink {
+		if err := run.checkDirectCapacity(a.scene, plan, request.ActorTokenID); err != nil {
+			response["error"] = err.Error()
+			return
+		}
+	}
 	actor := a.scene.tokenAt(request.ActorTokenID, a.at)
 	floor := tokenFloorID(a.scene, actor)
 	region := p.region
@@ -175,7 +182,7 @@ func (s *Server) sendActionTargets(session *Session, p *peer, command Command) {
 			if err := run.checkCandidate(a.scene, p.member, plan, candidate, bounded); err != nil {
 				// Only explain a visible, in-range refusal that depends solely
 				// on the acting character's own effects. Keep other filters private.
-				if err == errActionTargetRejected && len(plan.admissionEffects) != 0 {
+				if err == errCandidateActorEffect {
 					effectBlocked = append(effectBlocked, cmp.Or(candidate.TargetTokenID, id))
 				}
 				return
@@ -255,6 +262,8 @@ func targetSearchRegion(view *SceneRegion, actor Token, radius float64) *SceneRe
 	return &box
 }
 
+var errCandidateActorEffect = errors.New("Цель недоступна из-за эффекта исполнителя")
+
 // The picker has already authenticated the actor, checked the grant and
 // prepared the source without a target. Resolve the individual path before
 // deciding whether that actor projection still applies.
@@ -322,5 +331,21 @@ func (r *actionExecution) checkCandidate(scene *Scene, member *Member, plan comp
 	if err := probe.bindTarget(scene, member, plan.selector, req.Target, bindings, state, plan.targetWhen); err != nil {
 		return err
 	}
-	return probe.checkTargetAdmission(plan)
+	err := probe.checkTargetAdmission(plan)
+	if err != errActionTargetRejected || len(plan.admissionEffects) == 0 {
+		return err
+	}
+	// Explain an actor-side refusal even if a private condition on the
+	// target would independently deny the same attack. This probe is local.
+	changed := false
+	for _, address := range plan.targetWhen.Dependencies {
+		if strings.HasPrefix(address, "target.") && bindings[address] == true {
+			bindings[address] = false
+			changed = true
+		}
+	}
+	if changed && probe.checkTargetAdmission(plan) == nil {
+		return err
+	}
+	return errCandidateActorEffect
 }

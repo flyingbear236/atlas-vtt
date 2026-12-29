@@ -166,6 +166,9 @@ func executeActionFrame(session *Session, sceneID string, member *Member, req Ac
 		if err := run.checkActionLinks(session.Scenes[sceneID], action, req); err != nil {
 			return run.failure("target", err)
 		}
+		if err := run.checkDirectCapacity(session.Scenes[sceneID], action, req.ActorTokenID); err != nil {
+			return run.failure("target", err)
+		}
 	}
 	if action.movement != nil {
 		if call != nil {

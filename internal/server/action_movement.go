@@ -164,7 +164,7 @@ func (r *actionExecution) planActionMovement(sceneID string, member *Member, req
 	if err := r.session.checkMovementLinks(scene, old, to, rule.kind, req.at); err != nil {
 		return nil, err
 	}
-	followers, err := r.session.followerPaths(scene, old, to, limits, req.at, nil, rule.kind == "place")
+	followers, err := r.session.followerPaths(scene, old, to, limits, req.at, rule.kind == "place")
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +291,7 @@ func (m *actionCommit) applyMovement(ss *Session) error {
 			return err
 		}
 		limits := tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}
-		followers, err := ss.followerPaths(scene, move.path.From, auraPoint(next), limits, now, nil, true)
+		followers, err := ss.followerPaths(scene, move.path.From, auraPoint(next), limits, now, true)
 		if err != nil {
 			return err
 		}
@@ -323,7 +323,9 @@ func (m *actionCommit) applyMovement(ss *Session) error {
 			return errRuleMovement
 		}
 	}
-	b.reconcileMovementLinks(scene, move.path.From, next, move.cause.Kind)
+	if err := b.reconcileMovementLinks(scene, move.path.From, next, move.cause.Kind); err != nil {
+		return err
+	}
 	paid := b.maneuver.Paid
 	if b.realtimeCheck != nil {
 		initiative, err := b.beginCombatAtAura(scene, next)
@@ -348,7 +350,7 @@ func (m *actionCommit) applyMovement(ss *Session) error {
 	next.TransitionRevision = scene.Revision
 	scene.Tokens[next.ID] = next
 	scene.applyTokenRuntimeChange(stage.before, true, next, true)
-	b.followers.apply()
+	b.followers.stampRevision()
 	stage.after = next
 	if stage.combatScene != scene.ID && scene.NPCBehavior != nil {
 		stage.npcBefore = scene.npcActor(next.ID)
@@ -411,7 +413,7 @@ func (m *ruleMovementCommit) publish(s *Server, ss *Session) {
 	s.commitFog(m.sight)
 	registry, _ := m.clock.areaRegistry()
 	s.publishObservedAt(ss, registry, m.scene.ID, "upsert", m.before, true, m.after, m.sight, m.clock.clockTime, !m.direct)
-	m.clock.followers.publish(s, ss, m.clock.clockTime)
+	m.clock.followers.publish(s, ss, registry, m.clock.clockTime)
 	m.clock.publish(s, m.clock.clockTime)
 	if m.scene.Maneuver != nil || m.combatScene != ss.CombatSceneID {
 		s.publishMapState(ss, m.scene)

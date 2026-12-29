@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	defs "planar/internal/definition"
 	geom "planar/internal/geometry"
 	"planar/internal/maptools"
 	"planar/internal/rulesource"
@@ -122,9 +123,10 @@ func (r *actionExecution) readTargetNeighbor() bool {
 	return found
 }
 
-// Keep the ordinary picker when a holder without any relevant grants can
-// already pass the condition for every visible target.
-func admissionEffects(p *Expression, reads map[string]actionEffectRead) []string {
+// Keep ordinary attacks local until the actor has a relevant grant. A
+// reciprocal restriction on the same link is also checked on submission,
+// before payment. Other target filters still require the server picker.
+func admissionEffects(p *Expression, reads map[string]actionEffectRead, definitions map[string]*defs.RulesetFields) []string {
 	if p == nil || len(reads) == 0 || len(p.Dependencies) == 0 {
 		return nil
 	}
@@ -132,10 +134,19 @@ func admissionEffects(p *Expression, reads map[string]actionEffectRead) []string
 	bindings := map[string]any{}
 	for _, address := range p.Dependencies {
 		read, ok := reads[address]
-		if !ok || read.from != "from_target" {
+		if !ok {
 			return nil
 		}
-		effects = append(effects, read.effectID)
+		if read.from != "from_target" && !isFollowerEffect(definitions[read.effectID]) {
+			return nil
+		}
+		if strings.HasPrefix(address, "target.") {
+			if read.from == "from_source" || !slices.Contains(p.Dependencies, "actor.effect."+read.effectID+".any") {
+				return nil
+			}
+		} else if !slices.Contains(effects, read.effectID) {
+			effects = append(effects, read.effectID)
+		}
 		bindings[address] = false
 	}
 	frame := ExpressionFrame{Bindings: bindings}
@@ -146,7 +157,7 @@ func admissionEffects(p *Expression, reads map[string]actionEffectRead) []string
 }
 
 func (a compiledAction) needsAdmissionList(c CharacterInstance) bool {
-	if a.selector == "select(character)" && a.targetAccess != targetVisible {
+	if a.selector == "select(character)" && (a.targetAccess != targetVisible || a.movementLink || a.linkRelease) {
 		return true
 	}
 	if len(a.admissionEffects) == 0 {

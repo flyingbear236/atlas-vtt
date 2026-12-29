@@ -828,7 +828,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 				t.LookAngle = *c.LookAngle
 			}
 			limits := tokenMovementLimits{presets: ss.Ruleset.obstaclePlan}
-			followers, err := ss.followerPaths(scene, old, auraPoint(t), limits, c.at, nil, adminReposition)
+			followers, err := ss.followerPaths(scene, old, auraPoint(t), limits, c.at, adminReposition)
 			if err != nil {
 				issue = err.Error()
 				break
@@ -1156,7 +1156,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		if m := moveEffects.maneuver; m != nil && m.Cause != nil {
 			cause = m.Cause.Kind
 		}
-		moveEffects.reconcileMovementLinks(scene, old, next, cause)
+		if err := moveEffects.reconcileMovementLinks(scene, old, next, cause); err != nil {
+			issue = errRuleMovement.Error()
+		}
 		characterStateChanged = characterStateChanged || len(moveEffects.changed) != 0
 	}
 	if issue == "" && poseChanged && ss.sceneHasAreaModifiers(scene) {
@@ -1200,7 +1202,7 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			}
 			scene.applyTokenRuntimeChange(old, exists, t, kind != "delete")
 			if moveEffects != nil {
-				moveEffects.followers.apply()
+				moveEffects.followers.stampRevision()
 			}
 			if poseChanged && (moveEffects == nil || !moveEffects.areaReconciled) && ss.sceneHasAreaModifiers(scene) {
 				ss.areaModifiersDirty = true
@@ -1520,6 +1522,9 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 			animate := (c.Type == "combatMove" || c.Type == "maneuverAnswer") && old.TransitionRevision == t.TransitionRevision && old.FloorID == t.FloorID
 			registry, _ := MergeDefinitionRegistries(sessionRegistries(ss))
 			s.publishObservedAt(ss, registry, sceneID, kind, old, exists, t, sight, c.at, animate)
+			if moveEffects != nil {
+				moveEffects.followers.publish(s, ss, registry, c.at)
+			}
 		}
 		if maneuverChanged {
 			s.publishManeuverState(ss, scene, t, maneuverStops)
@@ -1542,7 +1547,6 @@ func (s *Server) command(ss *Session, p *peer, c Command) {
 		}
 		if moveEffects != nil {
 			now := time.Now()
-			moveEffects.followers.publish(s, ss, c.at)
 			moveEffects.publish(s, now)
 			if oldCombat == ss.CombatSceneID && oldInitiative.TurnID != scene.Initiative.TurnID && len(ss.PendingActions) > 0 {
 				s.expireSessionActions(ss, now)
@@ -1799,11 +1803,13 @@ func (s *Server) sceneCommand(ss *Session, p *peer, c Command) {
 	departures := effectClockBatch{ss: ss, clockTime: c.at}
 	if issue == "" && c.Type == "sceneDelete" {
 		for _, token := range previousScene.Tokens {
-			departures.reconcileMovementLinks(previousScene, token, Token{}, "")
+			if editErr = departures.reconcileMovementLinks(previousScene, token, Token{}, ""); editErr != nil {
+				break
+			}
 		}
 	}
 	for _, cid := range defs.SortedIDs(collectedCharacters) {
-		if ss.CharacterInstances[cid].ID == "" {
+		if editErr == nil && ss.CharacterInstances[cid].ID == "" {
 			if editErr = departures.reconcileEffectSource(cid); editErr != nil {
 				break
 			}

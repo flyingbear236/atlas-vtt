@@ -441,6 +441,13 @@ func (s *Server) prepareAction(session *Session, p *peer, c Command, stream, dig
 					return nil, reason
 				}
 			}
+			if plan.movement != nil && plan.movement.kind == "walk" {
+				for _, reason := range []error{errLinkToward, errLinkAway, errLinkRange, errLinkScale} {
+					if errors.Is(err, reason) {
+						return nil, reason
+					}
+				}
+			}
 			if result.diagnosticStage == "movement" || len(result.Errors) > 0 && result.Errors[0].Operation == "movement" {
 				return nil, errRuleMovement
 			}

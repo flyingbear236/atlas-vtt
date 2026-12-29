@@ -257,7 +257,7 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 		}
 		plan.targetWhen = c.programs[owner+".target_when"]
 		plan.effectReads = c.effectReads[owner]
-		plan.admissionEffects = admissionEffects(plan.targetWhen, plan.effectReads)
+		plan.admissionEffects = admissionEffects(plan.targetWhen, plan.effectReads, effects)
 		if when := c.programs[owner+".target_neighbor.when"]; when != nil {
 			meters, _, err := parseActionNeighbor(body["target_neighbor"], plan.selector)
 			if err != nil {
@@ -552,9 +552,17 @@ func (c *expressionCompiler) compileActionPlans(definitions map[string]ActionDef
 	return plans, nil
 }
 
+func isFollowerEffect(effect *defs.RulesetFields) bool {
+	if effect == nil {
+		return false
+	}
+	link, _ := effect.Values()["movement_link"].(map[string]any)
+	return link["follow"] == true
+}
+
 func (a *compiledAction) markMovementLink(effects map[string]*defs.RulesetFields) {
 	eachItemConsequence(*a, func(block actionConsequences, _ bool) {
-		a.linkRelease = a.linkRelease || block.removeLink
+		a.linkRelease = a.linkRelease || block.removeLink || a.selector == "select(character)" && isFollowerEffect(effects[block.removeEffect])
 		if block.grant != nil && effects[block.grant.effectID] != nil {
 			a.movementLink = a.movementLink || effects[block.grant.effectID].Values()["movement_link"] != nil
 		}

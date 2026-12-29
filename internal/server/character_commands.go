@@ -189,7 +189,9 @@ func (mutation *characterMutation) stageTokenClock(at time.Time) error {
 			ss.areaModifiersDirty = true
 		}
 	}
-	b.reconcileMovementLinks(t.scene, t.old, t.next, "")
+	if err := b.reconcileMovementLinks(t.scene, t.old, t.next, ""); err != nil {
+		return err
+	}
 	return b.reconcileAreaModifiers(false)
 }
 

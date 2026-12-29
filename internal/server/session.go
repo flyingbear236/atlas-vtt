@@ -111,6 +111,7 @@ type Session struct {
 	timedRecipients      map[string]bool
 	effectLinks          map[string]map[string]bool
 	effectLinkSources    map[string][]string
+	followersBySource    map[string]map[string]bool
 	effectBoundaries     map[effectBoundary]map[string]bool
 	effectBoundaryKeys   map[string][]effectBoundary
 	areaModifiersDirty   bool

@@ -176,8 +176,8 @@ func (ss *Session) movementLinkRule(e TimedEffect) *movementLinkRule {
 }
 
 func (ss *Session) hasFollowers(cid, scene, token string) bool {
-	if len(ss.effectLinks[cid]) != 0 {
-		for recipient := range ss.effectLinks[cid] {
+	if len(ss.followersBySource[cid]) != 0 {
+		for recipient := range ss.followersBySource[cid] {
 			for _, e := range ss.CharacterInstances[recipient].TimedEffects {
 				if rule := ss.movementLinkRule(e); e.Source.CharacterID == cid && rule != nil && rule.follow && e.activeAddressed() &&
 					(scene == "" || e.MovementLink.Scene == scene && e.MovementLink.Source == token) {
@@ -239,24 +239,34 @@ func (ss *Session) checkMovementLinks(scene *Scene, token Token, to geom.ScenePo
 
 // Use the existing effect index and transaction. Only the exact addressed
 // grants are removed. A route candidate and an unpaid suffix cannot break a link.
-func (b *effectClockBatch) reconcileMovementLinks(scene *Scene, old, next Token, cause string) {
+func (b *effectClockBatch) reconcileMovementLinks(scene *Scene, old, next Token, cause string) error {
 	ss := b.ss
 	cid := old.CharacterInstanceID
 	departed := old.FloorID != next.FloorID || cid != next.CharacterInstanceID || next.ID == ""
 	forced := cause == "push" || cause == "pull" || cause == "place" || cause == "follow"
 	if cid == "" || !departed && !forced {
-		return
+		return nil
 	}
-	clear := func(recipient string, remove func(TimedEffect) bool) {
+	clear := func(recipient string, remove func(TimedEffect) bool) error {
 		c := ss.CharacterInstances[recipient]
 		updated := filterTimedEffects(c, remove)
-		if len(updated.TimedEffects) != len(c.TimedEffects) {
-			b.stage(updated)
-			b.markMechanical(recipient)
+		if len(updated.TimedEffects) == len(c.TimedEffects) {
+			return nil
 		}
+		reg, err := b.areaRegistry()
+		if err != nil {
+			return err
+		}
+		updated, _, err = preserveResourceCurrents(c, reg, updated, reg, "")
+		if err != nil {
+			return err
+		}
+		b.stage(updated)
+		b.markMechanical(recipient)
+		return b.reconcileEffectSource(recipient)
 	}
 	if len(ss.effectLinkSources[cid]) != 0 {
-		clear(cid, func(e TimedEffect) bool {
+		if err := clear(cid, func(e TimedEffect) bool {
 			rule := ss.movementLinkRule(e)
 			if rule == nil || e.MovementLink.Scene != scene.ID || e.MovementLink.Recipient != old.ID {
 				return false
@@ -271,13 +281,18 @@ func (b *effectClockBatch) reconcileMovementLinks(scene *Scene, old, next Token,
 			return source.ID != "" && source.FloorID == old.FloorID && source.CharacterInstanceID == e.Source.CharacterID &&
 				(rule.follow && auraPoint(old) != auraPoint(next) ||
 					rule.check(auraPoint(old), auraPoint(next), auraPoint(source), scene.MapTools.Calibration.MetersPerUnit, cause == "place") != nil)
-		})
+		}); err != nil {
+			return err
+		}
 	}
 	if departed {
 		for _, recipient := range defs.SortedIDs(ss.effectLinks[cid]) {
-			clear(recipient, func(e TimedEffect) bool {
+			if err := clear(recipient, func(e TimedEffect) bool {
 				return e.MovementLink != nil && e.MovementLink.Scene == scene.ID && e.MovementLink.Source == old.ID && e.Source.CharacterID == cid
-			})
+			}); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }

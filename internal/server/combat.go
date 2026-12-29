@@ -817,7 +817,7 @@ func planCombatMove(ss *Session, scene *Scene, p *peer, c Command, old Token, pr
 		if err := ss.checkMovementLinks(scene, old, to, "", c.at); err != nil {
 			return CharacterInstance{}, err
 		}
-		if _, err := ss.followerPaths(scene, old, to, limits, c.at, nil, false); err != nil {
+		if _, err := ss.followerPaths(scene, old, to, limits, c.at, false); err != nil {
 			return CharacterInstance{}, err
 		}
 	}

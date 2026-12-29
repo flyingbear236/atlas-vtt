@@ -794,6 +794,14 @@ func buildCharacterSheet(session *Session, member *Member, instance CharacterIns
 			actions[id] = definition
 		}
 		if action, ok := session.Ruleset.actionPlans[id]; ok {
+			// A link without an explicit range still needs the exact token
+			// selected on the map, even with spatial actions switched off.
+			if action.requiresLinkTokens() && action.rangeLimit == nil {
+				fields := maps.Clone(definition.V04.Values())
+				fields["spatial"] = true
+				definition.V04, _ = defs.NewRulesetFields(fields)
+				actions[id] = definition
+			}
 			selectors[id] = action.selector
 			parts, _ := rulesource.ParsePath(id)
 			for end := len(parts) - 1; end > 0; end-- {

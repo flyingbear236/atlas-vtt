@@ -131,6 +131,14 @@ func TestMovementLinkWorkingDND(t *testing.T) {
 	if receipt := ss.Receipts["alice:links"]; receipt.Error != errLinkAway.Error() || scene.Tokens[hero.ID].X != 7 {
 		t.Fatal("the mage's independent rule did not block the route", receipt)
 	}
+	reopened.command(ss, dndPeer(ss, scene, "gm", mage.ID), Command{
+		Type: "characterActionAdd", Client: "grant-retreat", Seq: 1, SceneID: scene.ID, CharacterID: "radan", ActionID: "whispers_retreat",
+	})
+	retreat := &ActionExecutionRequest{CharacterID: "radan", ActorTokenID: hero.ID, ActionID: "whispers_retreat", ModeID: "use",
+		Point: &ActionMapPoint{FloorID: hero.FloorID, ScenePoint: geom.ScenePoint{X: 8, Y: 20}}}
+	if _, err := r1Prepare(f, "alice", retreat, nil); !errors.Is(err, errLinkAway) {
+		t.Fatal("an action walk should explain the same refusal as manual movement", err, ss.Receipts["gm:grant-retreat"])
+	}
 	hiddenMage := scene.Tokens[mage.ID]
 	hiddenMage.X, hiddenMage.Hidden = 4, true
 	scene.Tokens[mage.ID] = hiddenMage
@@ -152,6 +160,36 @@ func TestMovementLinkWorkingDND(t *testing.T) {
 	})
 	if receipt := ss.Receipts["gm:delete-link-source"]; receipt.Error != "" || ss.movementLinkActive("radan") {
 		t.Fatal("deleting the source did not remove the remaining link", receipt)
+	}
+}
+
+func TestMovementLinkDreadTurn(t *testing.T) {
+	f := newDiceCommandFixture(t)
+	ss, scene := f.session, f.sceneA
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	r1Install(t, f, loadWorkingDND(t, f), "ward_mage", "radan")
+	mage := placeConditionToken(f, "token-a", "ward_mage", "gm", 16, 20)
+	hero := placeConditionToken(f, "victim", "radan", "alice", 8, 20)
+	setupConditionMap(f)
+	scene.Initiative.Entries = []maptools.InitiativeEntry{{TokenID: mage.ID, Score: 20}, {TokenID: hero.ID, Score: 10}}
+	ss.CombatSettings.ActionRollMode = "automatic"
+	r1Resource(f, "radan", "heroic", 0)
+	f.rng.values = []int{0, 19}
+	now := time.Now()
+	for i, operation := range []string{"start", "next", "next"} {
+		if err := stage81Initiative(t, f, "gm", scene, "dread-turn", uint64(i+1), operation, "", now.Add(time.Duration(i)*time.Second)); err != "" {
+			t.Fatal(err)
+		}
+		if ss.movementLinkActive("radan") != (i == 1) {
+			t.Fatal("fear must last through the recipient's turn only", i)
+		}
+		if i != 1 {
+			movementLinkAction(t, f, "gm", "ward_dread", "ward_mage", mage.ID, hero)
+			if ss.movementLinkActive("radan") != (i == 0) || f.rng.next != i/2+1 {
+				t.Fatal("failed save must apply one restriction, successful save none", i, f.rng.next)
+			}
+		}
 	}
 }
 
@@ -232,9 +270,116 @@ func TestMovementLinkGuardAndRemainder(t *testing.T) {
 	}
 	otherFloor := source
 	otherFloor.FloorID = "another_floor"
-	batch.reconcileMovementLinks(scene, source, otherFloor, "")
+	if err := batch.reconcileMovementLinks(scene, source, otherFloor, ""); err != nil {
+		t.Fatal(err)
+	}
 	if ss.movementLinkActive(guard.CharacterInstanceID) {
 		t.Fatal("a floor change did not release the guard")
+	}
+}
+
+func TestMovementLinkRemovalKeepsCurrent(t *testing.T) {
+	f := newDiceCommandFixture(t)
+	s, ss, scene := f.server, f.session, f.sceneA
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs, err := ParseRulesetTOML([]byte(r1Read(t, "testdata/diagnostics/movement.toml") + `
+actions = ["action.guard"]
+[preset.partner]
+name = "Partner"
+[effect.guard]
+application = ["action"]
+target = "stat.speed"
+formula = "target - 10"
+movement_link = {max_distance_m=4, forced="break"}
+[action.guard]
+target = "select(character)"
+grant = {effect="effect.guard", duration=-1}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := r1Install(t, f, rs, "runner", "partner")
+	source := placeConditionToken(f, "token-a", "runner", "alice", 10, 10)
+	guard := placeConditionToken(f, "victim", "partner", "bob", 10, 13)
+	setupConditionMap(f)
+	if got := followAction(f, "alice", "guard", "guard", "", source, guard); got.Error != "" {
+		t.Fatal(got.Error)
+	}
+	// A full resource may have no explicit current in a saved character.
+	delete(ss.CharacterInstances["partner"].ResourceCurrent, "movement")
+	before, _, err := movementBudget(ss.CharacterInstances["partner"], reg, "movement")
+	if err != nil || before != 6096 {
+		t.Fatal("initial allowance", before, err)
+	}
+	s.command(ss, dndPeer(ss, scene, "gm", source.ID), Command{
+		Type: "delete", Client: "remove-guard", Seq: 1, SceneID: scene.ID, Token: Token{ID: source.ID},
+	})
+	left, maximum, err := movementBudget(ss.CharacterInstances["partner"], reg, "movement")
+	if err != nil || maximum != 9144 || left != before || ss.movementLinkActive("partner") {
+		t.Fatal("link removal changed unspent movement", before, left, maximum, err, ss.Receipts["gm:remove-guard"].Error)
+	}
+}
+
+func TestBrowserMovementLinkSave(t *testing.T) {
+	chrome := os.Getenv("ATLAS_CHROME")
+	if chrome == "" {
+		t.Skip("set ATLAS_CHROME for real browser checks")
+	}
+	f := newDiceCommandFixture(t)
+	f.server.mu.Lock()
+	r1Install(t, f, loadWorkingDND(t, f), "ward_mage", "radan")
+	for _, token := range []Token{
+		placeConditionToken(f, "token-a", "ward_mage", "gm", 350, 200),
+		placeConditionToken(f, "victim", "radan", "alice", 420, 200),
+	} {
+		token.Size = 30
+		f.sceneA.Tokens[token.ID] = token
+	}
+	setupConditionMap(f)
+	f.sceneA.MapTools.Calibration.MetersPerUnit = .03
+	f.session.CombatSettings.ActionRollMode = "manual"
+	r1Resource(f, "radan", "heroic", 0)
+	f.rng.values = []int{0}
+	f.server.mu.Unlock()
+	run, capture := impactBrowserTools(t)
+	gm, _, closeGM := openRulesetBrowser(t, chrome, f.host.URL, f.gm)
+	defer closeGM()
+	player, _, closePlayer := openRulesetBrowser(t, chrome, f.host.URL, f.alice)
+	defer closePlayer()
+	player.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": 900, "height": 700, "deviceScaleFactor": 1, "mobile": false})
+	run(player, impactBrowserSetup)
+	run(gm, impactBrowserSetup+`
+  await select('Маг рубежа');
+  await action('ward_dread','Тактика');
+  window.dispatchEvent(new Event('pagehide'));
+  await wait(()=>q('.character-action-target-prompt').innerText.includes('Выберите доступную цель'),'choose');
+  await pick(420,200);
+  await wait(()=>q('.character-action-target-prompt').hidden,'target confirmed');
+  await click('#characterClose');
+  await wait(()=>q('.rollbox')?.innerText.includes('Бросок цели'),'waiting for target');
+ `)
+	run(player, `
+  const {q,wait,primary}=window.impactUI;
+  await wait(primary,'target roll');
+  const box=q('.rollbox');
+  for(const label of ['Маг рубежа','Радан','Мудрость','12','без затрат','приближаться','Автоматический бросок']){
+   if(!box.innerText.includes(label))throw Error(box.innerText);
+  }
+  if(q('#characterPanel').checkVisibility()||box.scrollWidth>box.clientWidth||box.getBoundingClientRect().bottom>innerHeight)throw Error('save overflow');
+ `)
+	capture(player, "player-dread-save")
+	run(player, `
+  const {q,click,wait,primary}=window.impactUI;
+  primary().click();
+  await wait(()=>!primary(),'save answered');
+  await click('#diceJournalToggle');
+  await wait(()=>q('#diceJournal')?.textContent.includes('под действием страха'),'failed save');
+ `)
+	f.server.mu.Lock()
+	defer f.server.mu.Unlock()
+	if !f.session.movementLinkActive("radan") || f.rng.next != 1 {
+		t.Fatal("target save did not create exactly one link")
 	}
 }
 

@@ -272,7 +272,7 @@ func (d *distancePlan) meters(frame *ExpressionFrame) (float64, error) {
 }
 
 func (p compiledAction) spatial() bool {
-	return p.rangeLimit != nil || (p.selector == "select(point)" || p.selector == "select(door)") ||
+	return p.requiresLinkTokens() || p.rangeLimit != nil || (p.selector == "select(point)" || p.selector == "select(door)") ||
 		p.spatialPolicy.enabled || p.spatialPolicy.category != "" || p.targetNeighbor != nil && !p.callOnly
 }
 

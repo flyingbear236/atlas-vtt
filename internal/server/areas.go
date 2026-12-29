@@ -1238,7 +1238,7 @@ func (ss *Session) trackTimedCharacter(id string, now time.Time) {
 
 func (ss *Session) rebuildTimedRecipients(now time.Time) {
 	ss.timedRecipients = nil
-	ss.effectLinks, ss.effectLinkSources = nil, nil
+	ss.effectLinks, ss.effectLinkSources, ss.followersBySource = nil, nil, nil
 	ss.effectBoundaries, ss.effectBoundaryKeys = nil, nil
 	ss.configureBoundaryRefills()
 	if ss.sim != nil {

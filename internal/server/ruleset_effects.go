@@ -592,7 +592,10 @@ func (r *actionExecution) grantEffect(g *effectGrantPlan, prefix string) error {
 			return err
 		}
 		if def.movementLink.follow {
-			if err := r.session.checkFollowerGrant(scene, address, g.effectID, def.movementLink, r.effectCharacter, r.plan.replacements); err != nil {
+			if err := r.session.checkFollowerChain(scene, address, r.effectCharacter); err != nil {
+				return err
+			}
+			if err := r.checkFollowerCapacity(scene, address.Source, g.effectID); err != nil {
 				return err
 			}
 		}
