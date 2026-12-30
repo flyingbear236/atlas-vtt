@@ -64,8 +64,13 @@ appearance = { outfit = "test.campaign:coat" }
 	if !unrestricted {
 		t.Fatal("unrestricted NPC generation missed the local era and profession")
 	}
-	if err := base.Ruleset.Registry.checkAppearance(map[string]any{"outfit": "test.campaign:coat"}); err == nil {
+	otherLook, err := (EffectiveRegistry{}).generateAppearance(map[string]any{"species": "human", "outfit": "test.campaign:coat"}, "other-campaign")
+	if err != nil || otherLook == nil || otherLook.Outfit != "" || otherLook.Tag("species") != "human" {
 		t.Fatal("a local pack leaked into a different campaign")
+	}
+	missingLook, err := registry.generateAppearance(map[string]any{"species": "human", "outfit": "test.campaign:missing"}, "missing-outfit")
+	if err != nil || missingLook == nil || missingLook.Outfit != "" || missingLook.Tag("species") != "human" {
+		t.Fatalf("missing wardrobe was replaced by another outfit: %+v, %v", missingLook, err)
 	}
 	project := &Session{Ruleset: result.Ruleset, AppearancePacks: result.AppearancePacks}
 	export := snapshotPortableExport(project)
@@ -96,7 +101,7 @@ appearance = { species = "human", profession = "scientist" }
 	base := &Session{RegistryRevision: 1, CharacterRevision: 1, Ruleset: rules}
 	archive, err := plainArchive(t, map[string][]byte{
 		"bandit.json": []byte(wardrobeFixture("bandit")),
-		"other.toml":  []byte("[preset.other]\nname = \"Other\"\nappearance = { profession = \"missing\" }\n"),
+		"other.toml":  []byte("[preset.other]\nname = \"Other\"\nappearance = { species = \"missing\" }\n"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -148,9 +153,6 @@ name = "Guard"
 appearance = { profession = "guard", outfit = "removed.pack:coat" }
 `
 	files := map[string]string{"ruleset.toml": source}
-	if _, err := CompileRulesetFiles(files); err == nil {
-		t.Fatal("an unavailable outfit passed authoring validation")
-	}
 	snapshot, err := compileRulesetFiles(files, false)
 	if err != nil {
 		t.Fatal(err)

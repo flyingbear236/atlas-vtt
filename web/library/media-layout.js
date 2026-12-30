@@ -13,17 +13,17 @@ export function mediaLayout(mount){
   tools:`<select data-ui="sort" aria-label="Сортировка"><option value="name">По имени</option><option value="new">По дате</option><option value="size">По размеру</option></select>
    ${ib('newFolder','folderAdd','Создать папку','data-ui="newFolder"')}
    <span data-ui="uploadSlot"></span>`,
-  context:ib('treeOptions','more','Действия с выбранным изображением','data-ui="treeOptions" hidden')+ib('newFloor','plus','Создать этаж','data-ui="newFloor" hidden'),
+  context:ib('treeOptions','more','Действия с выбранным изображением','data-ui="treeOptions" hidden'),
   gallery:`<div class="media-scroll" data-ui="mediaScroll" tabindex="0">
    <div class="media-spacer"><div data-ui="gallery" class="gallery" role="listbox" aria-label="Изображения" aria-multiselectable="true" data-view="small"></div></div>
    <div data-ui="emptyGallery" hidden>Папка пуста</div>
   </div>`,
   footer:`<div class="footer-status media-status"><strong data-ui="mediaCount"></strong><small data-ui="mediaMeta"></small>
     <button type="button" data-ui="selectAll" title="Выбрать все · Ctrl + A">Выбрать все</button>
+    ${ib('paste','copy','Вставить · Ctrl + V','data-ui="paste" disabled')}
     ${ib('clearSelection','close','Снять выбор · Esc','data-ui="clearSelection" hidden')}
    </div>
-   <div class="footer-actions" data-ui="actions">
-    <button type="button" data-ui="paste" disabled>${glyph('copy')} Вставить</button>
+   <div class="footer-actions" data-ui="actions" hidden>
     ${ib('copySelected','copy','Копировать · Ctrl + C','data-ui="copySelected" hidden')}
     ${ib('preview','eye','Просмотр','data-ui="preview" hidden')}
     <button type="button" class="primary" data-ui="placeSelected" hidden>${glyph('pin')} На карту</button>

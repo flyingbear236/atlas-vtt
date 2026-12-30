@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mediaFilter,mediaSelection,mediaGridWindow,mediaShortcut,mediaPasteFolder} from './media-library.js';
+import {CampaignMediaLibrary,mediaFilter,mediaSelection,mediaGridWindow,mediaShortcut,mediaPasteFolder,readMediaFolders} from './media-library.js';
 const files=[{path:'Props/Barrels/prop_0042.png',assetId:'a',addedAt:2,size:45},{path:'Props/Barrels/prop_0007.png',assetId:'b',addedAt:3,size:10},{path:'Nature/Oak.png',assetId:'c',addedAt:1,size:100},{path:'Tavern/prop_0042.png',assetId:'a',addedAt:4,size:45}];
 test('parent and filename search, multiword and local scope',()=>{
  assert.deepEqual(mediaFilter(files,{folder:'@all',query:'BARRELS 0042'}).map(x=>x.assetId),['a']);
@@ -40,6 +40,51 @@ test('paste into all images uses root; smart lists are not folder targets',()=>{
  assert.equal(mediaPasteFolder('Props/Barrels'),'Props/Barrels');
  assert.equal(mediaPasteFolder('@fav'),null);
 });
+
+test('a dropped folder uploads all directory batches with their relative paths',async ()=>{
+ const outer=new File(['a'],'map.png'),inner=new File(['b'],'map.png');
+ const entry=file=>({isFile:true,name:file.name,file:ok=>ok(file)});
+ const folder=(name,batches)=>({isDirectory:true,name,createReader(){
+  let i=0;
+  return {readEntries:ok=>ok(batches[i++]||[])};
+ }});
+ const root=folder('Карты',[[entry(outer)],[folder('Подземелье',[[entry(inner)]])]]);
+ const signal=new AbortController().signal;
+ const paths=await readMediaFolders([root],signal);
+ assert.deepEqual([...paths.values()],['Карты/map.png','Карты/Подземелье/map.png']);
+ const library={request(url,form,requestSignal){
+  assert.equal(new URLSearchParams(url.split('?')[1]).get('folder'),'Сцены');
+  assert.equal(requestSignal,signal);
+  assert.deepEqual([...form.keys()],['file:Карты/map.png','file:Карты/Подземелье/map.png']);
+ }};
+ await CampaignMediaLibrary.prototype.importRaw.call(library,paths.keys(),'Сцены',signal,paths);
+});
+
+test('the media drop targets distinguish files from folders',async ()=>{
+ const file=new File(['a'],'tile.png');
+ const directory={isDirectory:true,name:'Токены',createReader(){
+  let used=false;
+  return {readEntries:ok=>{ok(used?[]:[{isFile:true,name:file.name,file:done=>done(file)}]);used=true;}};
+ }};
+ const fileDrop={files:[file],items:[{kind:'file',webkitGetAsEntry:()=>({isFile:true})}]};
+ const folderDrop={files:[],items:[{kind:'file',webkitGetAsEntry:()=>directory}]};
+ const signals=new AbortController();
+ const results=[];
+ const library={
+  folder:'@all',status:{},
+  importFiles:(files,dest)=>results.push(['files',files,dest]),
+  report:()=>results.push(['invalid']),
+  run:work=>work(signals.signal,1),
+  uploadFiles:(files,dest,signal,g,paths)=>results.push(['folder',[...files],dest,paths.get(file)])
+ };
+ const drop=CampaignMediaLibrary.prototype.dropUpload.bind(library);
+ drop(folderDrop,false);
+ drop(fileDrop,true);
+ drop(fileDrop,false);
+ await drop(folderDrop,true);
+ assert.deepEqual(results,[['invalid'],['invalid'],['files',[file],''],['folder',[file],'','Токены/tile.png']]);
+});
+
 test('small and list views reach the last row without creating every card',()=>{
  for(const mode of ['small','list']){
   const first=mediaGridWindow(10000,296,700,0,68,mode);

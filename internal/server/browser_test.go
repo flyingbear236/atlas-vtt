@@ -1191,13 +1191,15 @@ folder="Pack/Archers"`})
     }
     mask.clear();
     if(!by('sceneExit').offsetWidth||!by('diceJournalToggle').querySelector('span').offsetWidth||
-       by('journalAnchor').nextElementSibling!==by('headerLogDownload')||!by('headerLogDownload').offsetWidth)throw Error('journal and log shortcuts');
+       by('journalAnchor').nextElementSibling!==by('connection')||!by('connection').offsetWidth)throw Error('journal and connection shortcuts');
     const click=HTMLAnchorElement.prototype.click;let exported;
     try{
      HTMLAnchorElement.prototype.click=function(){exported=this.download};
-     by('headerLogDownload').click();
+     by('connection').click();
+     if(by('connection').dataset.recording!=='active')throw Error('diagnostic recording did not start');
+     by('connection').click();
     }finally{HTMLAnchorElement.prototype.click=click;}
-    if(!exported?.startsWith('atlas-client-'))throw Error('log export');
+    if(!exported?.startsWith('atlas-diagnostics-')||by('connection').dataset.recording)throw Error('log export');
     if(by('toast').textContent.includes('Сцена недоступна'))throw Error('draft preview rejected');
     if(one('.vision-occlusion svg path[stroke="#e7b579"]'))throw Error('secret door outline exposed');
     fog.click();await wait(()=>!fogOn()&&!fog.disabled&&!one('.vision-occlusion'),'disable preview fog');

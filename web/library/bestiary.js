@@ -29,11 +29,12 @@ export class Bestiary {
     btn('tab',icon('folder')+'Коллекция','bestiary-root-folder','data-tab="collection" data-drop-tab="collection"')+
     btn('players',icon('person')+'Игроки','bestiary-root-folder','data-tab="heroes" data-drop-tab="heroes"'),
    tools:`<select aria-label="Группировать персонажей" data-ui="group"><option value="preset">По шаблону</option><option value="collection">Коллекция</option><option value="flat">Без папок</option></select>
+    <select aria-label="Тип в коллекции" data-ui="kind" hidden><option value="">Все типы</option><option value="template">Шаблоны</option><option value="character">Персонажи</option><option value="brush">Кисти</option></select>
     <select aria-label="Сортировка" data-ui="sort"><option value="name">По имени</option><option value="kind">По типу</option></select>
     ${ib('newFolder','folderAdd','Создать папку','data-ui="newFolder"')}
     ${ib('newCharacter','plus','Создать персонажа','data-ui="newCharacter"')}
     ${ib('brush','brush','Создать кисть')}`,
-   context:ib('newFloor','plus','Создать этаж','data-ui="newFloor" hidden')+ib('newCharacter','person','Создать персонажа','data-ui="collectionAdd" hidden'),
+   context:ib('newCharacter','person','Создать персонажа','data-ui="collectionAdd" hidden'),
    tree:'<div class="tree-scroll" data-ui="tree"></div>',
    gallery:'<div class="gallery-scroll" data-ui="scroll" tabindex="0"><div class="gallery" data-ui="gallery" role="listbox" aria-label="Персонажи" aria-multiselectable="true"></div></div>',
    footer:''
@@ -47,6 +48,7 @@ export class Bestiary {
    this.save();if(this.loaded)this.rebuild();
   };
   ui.sort.onchange=()=>{this.sort=ui.sort.value;if(this.loaded)this.filter();};
+  ui.kind.onchange=()=>{this.kind=ui.kind.value;this.explorer.clearSelection();if(this.loaded)this.filter();};
   for(const button of ui.viewMenu.querySelectorAll('[data-view]'))button.onclick=()=>{
    this.view=button.dataset.view==='list'?'rows':button.dataset.view;
    this.tile=viewSize[this.view]||this.tile;
@@ -96,7 +98,7 @@ export class Bestiary {
   this.tab=BESTIARY_TABS.some(([k])=>k===prefs.tab)?prefs.tab:'scene';
   this.view=prefs.view==='rows'||Object.hasOwn(viewSize,prefs.view)?prefs.view:defaultView;
   this.tile=clamp(Number(prefs.tile)||viewSize[this.view]||viewSize[defaultView],64,164);
-  this.sort='name';this.savedScroll=this.savedTreeScroll=0;
+  this.sort='name';this.kind='';this.savedScroll=this.savedTreeScroll=0;
   this.flat=!!prefs.flat;this.byFloor=prefs.byFloor!==false;
   this.grouping=prefs.grouping==='collection'?'collection':'preset';
   this.query=this.search.value='';this.clipboard=[];this.sceneClipboard=null;
@@ -237,7 +239,9 @@ export class Bestiary {
   const switched=this.tab!==tab;
   if(switched){this.tab=tab;this.rebuild();}
   // The map or the shared tree already requested the target floor.
-  if(switched||folder!==x.folder||this.query)x.changeFolder(x.tree.nodes.has(folder)?folder:'',false,false);
+  const revealHidden=tab==='collection'&&this.kind&&keys.some(key=>!this.visible.has(key));
+  if(revealHidden)this.kind='';
+  if(switched||folder!==x.folder||this.query||revealHidden)x.changeFolder(x.tree.nodes.has(folder)?folder:'',false,false);
   // A map gesture addresses placements. A second token may share the same sheet.
   x.tokenSelection=tab==='scene';
   x.selection=new Set(keep.filter(k=>this.visible.has(k)));
@@ -265,7 +269,6 @@ export class Bestiary {
  }
  updateLayerContext(){
   const {ui}=this,floors=this.o.floors();
-  ui.newFloor.hidden=!this.o.layerTree()||Object.keys(floors).length>=2;
   ui.targetName.title=ui.targetName.textContent=floors[this.o.floor()]?.name||'';
  }
  updateHeader(){
@@ -273,12 +276,12 @@ export class Bestiary {
   for(const b of mount.querySelectorAll('[data-tab]'))b.setAttribute('aria-pressed',String(b.dataset.tab===tab));
   ui.group.hidden=!scene;ui.group.value=this.flat?'flat':this.grouping;
   ui.sort.hidden=scene;ui.sort.value=this.sort;
+  ui.kind.hidden=!collection;ui.kind.value=this.kind;
   ui.newFolder.hidden=ui.collectionAdd.hidden=!collection;
   ui.newCharacter.hidden=collection;
   ui.treeTitle.textContent=scene?'Слои сцены':collection?'Папки':'Игроки';
   if(scene)this.updateLayerContext();
   else{
-   ui.newFloor.hidden=true;
    ui.targetName.title=ui.targetName.textContent=this.explorer.tree?.nodes.get(this.explorer.folder)?.name||ui.treeTitle.textContent;
   }
   ui.split.visible(this.treeVisible);
@@ -295,7 +298,7 @@ export class Bestiary {
   const type=e=>e.brush?0:e.preset?1:2;
   const order=(a,b)=>(this.sort==='kind'?type(a)-type(b):0)||a.name.localeCompare(b.name,'ru');
   const {folders,items}=searchCatalogue(x.tree,x.folder,this.query,this.o.ownerName,
-   this.tab==='scene'||this.treeVisible,this.tab==='scene'?undefined:order);
+   this.tab==='scene'||this.treeVisible,this.tab==='scene'?undefined:order,this.tab==='collection'?this.kind:'');
   this.items=items;this.rows=[...folders,...items];this.visible=new Map(items.map(e=>[rowKey(e),e]));
   for(const k of x.selection)if(!this.visible.has(k))x.selection.delete(k);
   if(this.tab==='scene'&&!x.tokenSelection&&x.selection.size){
@@ -325,7 +328,7 @@ export class Bestiary {
   grid.style.gridAutoRows=rows.length?(step-gap)+'px':'auto';
   grid.style.paddingTop=offset+'px';grid.style.paddingBottom=Math.max(0,total+gap-Math.ceil(end/cols)*step)+'px';
   const cards=rows.slice(start,end).map(e=>this.card(e)).join('')||
-   '<div class="empty" style="grid-column:1/-1">'+(this.query.trim()?'Ничего не найдено'+btn('clearSearch',icon('reset')+' Сбросить поиск','quiet'):'Папка пуста'+(this.explorer.folder?btn('folder','Показать все','quiet','data-path=""'):''))+'</div>';
+   '<div class="empty" style="grid-column:1/-1">'+(this.query.trim()||this.tab==='collection'&&this.kind?'Ничего не найдено'+btn('clearSearch',icon('reset')+' Сбросить фильтры','quiet'):'Папка пуста'+(this.explorer.folder?btn('folder','Показать все','quiet','data-path=""'):''))+'</div>';
   // Keep decoded portraits and keyboard focus when a background refresh changes no visible cards.
   if(this.lastCards!==cards){grid.innerHTML=cards;this.lastCards=cards;}
   syncPortraits(this.pool,grid);
@@ -416,9 +419,8 @@ export class Bestiary {
    const tab=act==='players'?'heroes':b.dataset.tab;
    if(this.tab===tab)return;
    this.tab=tab;this.rebuild();this.save();
-  }else if(act==='newFloor')return this.o.layerTree()?.createFloor();
-  else if(act==='newCharacter')return this.actions.run(act,{path:this.tab==='collection'?x.folder:''});
-  else if(act==='clearSearch'){this.query=this.search.value='';this.filter();}
+  }else if(act==='newCharacter')return this.actions.run(act,{path:this.tab==='collection'?x.folder:''});
+  else if(act==='clearSearch'){this.query=this.search.value='';if(this.tab==='collection')this.kind='';this.filter();}
   else if(act==='images')return this.o.images(decodeURIComponent(b.dataset.path),b.dataset.layer);
   else if(act==='context'||act==='badge')return this.actions.context(ev);
   else if(act==='folderMenu')return this.actions.context(ev);

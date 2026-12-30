@@ -97,6 +97,45 @@ function runtimeFixture(options){
  const dice=new DiceRuntime(root,{storage:{getItem:()=>null,setItem:()=>{}},...options});dice.setScene('scene','user');return dice;
 }
 
+test('one result per attack for animated rolls and checks without dice, with journal and map cleanup',t=>{
+ const previousDocument=globalThis.document,previousCSS=globalThis.CSS;
+ globalThis.document={createElement:tag=>new Node(tag),body:new Node('body')};
+ globalThis.CSS={escape:value=>value};
+ t.after(()=>{globalThis.document=previousDocument;globalThis.CSS=previousCSS;});
+ t.mock.timers.enable({apis:['setTimeout']});
+ let marks=0,opened=false,queued;
+ const dice=runtimeFixture({animator:{setPolicy(){},setContext(){},warmup(){},enqueue(event){queued=event;return true;}}});
+ dice.animation.value='all';
+ dice.markCheck=()=>{marks++;return ()=>marks--;};
+ dice.root.diceUI.setJournal=on=>{opened=on;};
+ const side={role:'actor',name:'Тень',label:'Попадание',selected:5,modifier:4,total:9,sides:20};
+ const event={executionId:'attack',sceneId:'scene',userId:'user',actionName:'Рукопашная атака',
+  namedRolls:[{name:'Попадание',check:{step:'hit',sides:[side]}}],
+  roll:{checkStep:'hit',total:9,dice:[{sides:20,count:1,results:[5]}]},
+  outcomes:[{name:'Промах'}]};
+ dice.handle({type:'actionRoll',event});
+ assert.equal(dice.overlay.hidden,true);
+ dice.handle({type:'actionMessage',index:0,message:'Касание тени',event});
+ dice.finishAnimation(queued);
+ dice.handle({type:'actionRoll',event});
+ assert.equal(marks,1);assert.equal(dice.heldOverlay,null);
+ assert.equal(dice.overlay.querySelector('.dice-overlay-result').innerText,'9\nd20 · 5 + 4');
+ assert.match(dice.overlay.innerText,/Промах\nКасание тени/);
+ assert.doesNotMatch(dice.overlay.innerText,/Попадание/);
+ assert.match(dice.entries.innerText,/Попадание/);
+ dice.overlay.querySelector('.dice-overlay-title').click();
+ assert.ok(opened&&dice.overlay.hidden);assert.equal(marks,0);
+ dice.animation.value='off';
+ const second={...event,executionId:'save',userId:'other',roll:undefined,outcomes:[{name:'Успех',message:'У цели остаётся 1 хит.'}],
+  namedRolls:[{name:'Стойкость',check:{threshold:10,sides:[{...side,bonus:3,bonusSides:6,total:12}]}}]};
+ dice.handle({type:'actionStageEvent',event:second});
+ assert.ok(dice.overlay.classList.contains('dice-action-roll'));
+ assert.equal(dice.overlay.querySelector('.dice-overlay-result').innerText,'12\nd20 · 5 + 4 + 3');
+ assert.match(dice.overlay.innerText,/У цели остаётся 1 хит\.[\s\S]*Сложность 10 · Добавлена к6/);
+ t.mock.timers.tick(5000);
+ assert.equal(marks,0);assert.equal(dice.overlay.hidden,true);
+});
+
 test('named outcomes color the live card and journal without changing ordinary messages',t=>{
  const previousDocument=globalThis.document,previousCSS=globalThis.CSS;
  globalThis.document={createElement:tag=>new Node(tag),body:new Node('body')};

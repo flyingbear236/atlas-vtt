@@ -76,6 +76,33 @@ export function checkHistory(check){
  return lines;
 }
 
+// Keep the full calculation in history. The live result already shows the
+// primary total and the outcome, which may differ from the check's name.
+export function checkSummary(event){
+ const rolls=event.namedRolls||[];
+ const primary=event.roll?rolls.find(r=>r.check?.step&&r.check.step===event.roll.checkStep):
+  rolls.findLast(r=>r.check);
+ const die=primary?.check.sides[0],lines=[];
+ for(const roll of rolls){
+  if(!roll.check)continue;
+  const {sides,threshold,winner}=roll.check;
+  if(sides.length>1){
+   lines.push(sides.map(s=>s.name+' '+s.total+(s.role===winner?' ✓':'')).join(' / '));
+  }else if(roll!==primary){
+   lines.push(roll.name+' · '+sides[0].total);
+  }else if(!event.outcomes?.length&&!event.messages?.some(Boolean)){
+   lines.push([die.name,roll.name&&'Проверка «'+roll.name+'»'].filter(Boolean).join(' · '));
+  }
+  if(threshold!=null)lines.push('Сложность '+threshold);
+  for(const side of sides){
+   const bonus=bonusResult(side);
+   if(bonus)lines.push(bonus);
+  }
+ }
+ const dice=die?.sides&&!die.info?.pool?'d'+die.sides:'';
+ return {die,formula:die?[dice,natural(die.info),math(die)].filter(Boolean).join(' · '):'',lines};
+}
+
 function phase(name,how,total,tone=''){
  const row=el('div',null,'phase '+tone);
  row.append(el('span',name),el('small',how),el('b',total));
@@ -115,7 +142,6 @@ function comparison(check,section,portrait){
 }
 function cueFor(p,requests){
  if(p.turnPrompt)return p.turnPrompt==='reminder'?'Напоминание':'Обязательная проверка';
- if(p.resolved)return 'Итог';
  if(p.check?.frozen||p.decision?.frozen)return 'Пауза';
  if(p.stepKind==='help')return p.help?.length?p.help[0].early?'До броска':'Ваше решение':'Ждём ответа';
  if(p.maneuver&&p.stepKind==='roll'&&p.canContinue)return p.stepId==='roll'?'Обязательная проверка':'Ваш бросок';
@@ -272,7 +298,7 @@ function content(p,section,add,portrait,card){
  }
  const check=p.check,requests=check?.sides.filter(s=>s.requestId)||[];
  const duel=check?.sides.length===2,retry=p.stepKind==='reroll';
- const title=p.resolved?p.stepName:check?.bonusSides?'Добавить кость к итогу?':retry?'Изменить бросок?':duel?'Встречная проверка':p.stepName;
+ const title=check?.bonusSides?'Добавить кость к итогу?':retry?'Изменить бросок?':duel?'Встречная проверка':p.stepName;
  section.append(el('h2',title));
  if(!check&&p.targetName)section.append(el('p','Цель · '+p.targetName));
  for(const roll of p.rolls||[]){
@@ -297,10 +323,6 @@ function content(p,section,add,portrait,card){
   if(title===outcome.name||title?.startsWith(outcome.name+' · ')||p.rolls?.some(roll=>roll.name===outcome.name)){
    section.append(el('p',outcome.message));
   }else section.append(...outcomeLines(outcome));
- }
- if(p.resolved){
-  if(p.message)section.append(el('p',p.message));
-  return;
  }
  if(p.payment?.length)section.append(el('div','Оплачено · '+p.payment.map(cost).join(', '),'compare'));
  if(p.description)section.append(el('p',p.description));
@@ -378,13 +400,13 @@ function mapLabels(p,portraits){
  return id?[{id,text:'Порог · '+value,color:'#f6f1e7'}]:[];
 }
 
-// One persistent card per workflow. Only completed announcements expire locally.
+// Only workflows awaiting input own a card. Finished checks use the dice overlay.
 export class RollHUD{
- constructor(parent,loadPortrait,redraw=()=>{},openJournal){
+ constructor(parent,loadPortrait,redraw=()=>{}){
   this.root=el('div',null,'roll-hud');
   this.root.setAttribute('aria-label','Броски и решения');
   this.root.hidden=true;parent.insertBefore(this.root,parent.querySelector(':scope > .dice-total-overlay'));
-  this.cards=new Map();this.loadPortrait=loadPortrait;this.redraw=redraw;this.openJournal=openJournal;
+  this.cards=new Map();this.resultMarks=new Set();this.loadPortrait=loadPortrait;this.redraw=redraw;
   this.mount=parent;
   globalThis.window?.addEventListener('resize',()=>{
    for(const card of this.cards.values()){
@@ -433,11 +455,11 @@ export class RollHUD{
   if(this.mount.hasPointerCapture(drag.id))this.mount.releasePointerCapture(drag.id);
  }
  drawMap(ctx,tokens,visuals,floorId,visible){
-  if(!this.cards.size)return;
+  if(!this.cards.size&&!this.resultMarks.size)return;
   ctx.save();
   ctx.font='620 15px system-ui, sans-serif';ctx.textAlign='center';
   ctx.lineWidth=1;ctx.strokeStyle='#465054';
-  for(const card of this.cards.values()){
+  for(const group of [this.cards,this.resultMarks])for(const card of group.values()){
    let previous;
    for(const mark of card.labels){
     const token=mark.point||tokens[mark.id],point=mark.point||visuals.get(mark.id)||token;
@@ -460,26 +482,23 @@ export class RollHUD{
  }
  accepts(p){return !!p?.maneuver||!!p?.decision||['check','reroll','roll','help','turn-prompt'].includes(p?.stepKind);}
  reset(){
+  this.resultMarks.clear();
   for(const card of this.cards.values())this.remove(card);
  }
  remove(card){
   if(this.drag?.card===card)this.finishDrag();
-  clearTimeout(card.timer);card.abort?.abort();card.node.remove();
+  card.abort?.abort();card.node.remove();
   this.cards.delete(card.id);this.root.hidden=!this.root.childElementCount;this.redraw();
  }
  fold(){
-  const card=[...this.cards.values()].find(c=>!c.folded&&!c.p.resolved);
+  const card=[...this.cards.values()].find(c=>!c.folded);
   if(!card)return false;
   card.folded=true;this.draw(card);return true;
  }
  render(rows,pending,send){
   for(const card of this.cards.values()){
    if(this.accepts(rows.get(card.id)))continue;
-   if(card.result){
-    if(card.p!==card.result){
-     card.p=card.result;card.folded=false;this.draw(card);
-    }
-   }else this.remove(card);
+   this.remove(card);
   }
   for(const p of rows.values()){
    if(!this.accepts(p))continue;
@@ -487,10 +506,7 @@ export class RollHUD{
    if(p===card.p&&busy===card.busy)continue;
    if(p.check||!card.portraits)card.portraits={actor:p.actorTokenId,target:p.targetTokenId,...Object.fromEntries((p.check?.sides||[]).map(s=>[s.role,s.tokenId]))};
    if(card.p?.stepId!==p.stepId||card.p?.stepKind!==p.stepKind)card.folded=false;
-   if(p!==card.p){
-    card.receivedAt=performance.now();
-    card.result=null;clearTimeout(card.timer);
-   }
+   if(p!==card.p)card.receivedAt=performance.now();
    const offers=p.check?.sides.filter(s=>s.limit&&s.requestId);
    card.picks=offers?.length?new Map(offers.map(s=>[s.requestId,card.picks?.get(s.requestId)||new Set()])):null;
    Object.assign(card,{p,busy,send});this.draw(card);
@@ -506,20 +522,13 @@ export class RollHUD{
   }
   return this.cards.get(id);
  }
- present(event){
-  const id=event.workflowId||event.id;
-  if(this.cards.get(id)?.p?.stepKind==='roll')return;
-  const card=this.ensure(id);
-  if(event.portraits)card.portraits=event.portraits;
-  const title=event.namedRolls?.findLast(roll=>roll.check)?.name||event.outcomes?.at(-1)?.name||'Результат проверки';
-  const result={id,name:event.actionName,stepName:title,resolved:true,rolls:event.namedRolls,outcomes:event.outcomes,portraits:card.portraits,message:event.messages?.filter(Boolean).join(' · ')};
-  card.result=result;
-  clearTimeout(card.timer);
-  card.timer=setTimeout(()=>{
-   if(card.p===result)this.remove(card);
-   else card.result=null;
-  },5000);
-  if(!card.p||card.p.resolved){card.p=result;this.draw(card);}
+ markResult(event){
+  const portraits=event.portraits||this.cards.get(event.workflowId||event.id)?.portraits;
+  const labels=mapLabels({rolls:event.namedRolls},portraits);
+  if(!labels.length)return;
+  const marks={labels};
+  this.resultMarks.add(marks);this.redraw();
+  return ()=>{this.resultMarks.delete(marks);this.redraw();};
  }
  draw(card){
   card.abort?.abort();card.abort=new AbortController();
@@ -527,13 +536,12 @@ export class RollHUD{
   const {p,node,folded,busy}=card;
   card.labels=mapLabels(p,card.portraits);this.redraw();
   const header=el('header'),title=el('b',p.name),cue=el('small',cueFor(p,p.check?.sides.filter(s=>s.requestId)||[]));
-  const toggle=el('button',p.resolved?'×':folded?'⌄':'−');
+  const toggle=el('button',folded?'⌄':'−');
   header.title='Перетащить карточку';title.title=p.name;toggle.type='button';
-  toggle.title=p.resolved?'Закрыть':folded?'Развернуть':'Свернуть без ответа';
+  toggle.title=folded?'Развернуть':'Свернуть без ответа';
   toggle.setAttribute('aria-label',toggle.title);
-  if(!p.resolved)toggle.setAttribute('aria-expanded',String(!folded));
+  toggle.setAttribute('aria-expanded',String(!folded));
   toggle.onclick=()=>{
-   if(p.resolved)return this.remove(card);
    card.folded=!folded;this.draw(card);node.querySelector('button').focus({preventScroll:true});
   };
   header.append(title,cue,toggle);
@@ -564,11 +572,6 @@ export class RollHUD{
    return fallback;
   };
   content(p,section,add,portrait,card);
-  if(p.resolved&&this.openJournal){
-   const choices=el('div',null,'choices'),journal=el('button','В журнал','quiet');
-   journal.type='button';journal.onclick=()=>{this.remove(card);this.openJournal();};
-   choices.append(journal);section.append(choices);
-  }
   if(p.check?.deadline||p.decision?.deadline){
    const c=p.decision||p.check,clock=el('div',null,'compare');
    const start=card.receivedAt;

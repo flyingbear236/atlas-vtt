@@ -82,16 +82,19 @@
 #dockBack span{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #app .table-header #viewMode{margin:0;padding:0;border:none;background:transparent;min-height:0}
 #app .table-header #previewFog[aria-pressed=true],#app .table-header #gmView{background:var(--selected);color:var(--accent);border-color:var(--accent-border)}
-#headerLogDownload svg,#sceneExit svg{width:18px;height:18px}
-@media(max-width:940px){#app .table-header #headerLogDownload{display:none}}
-#app .table-header :is(#headerLogDownload,#sceneExit){width:32px;height:32px;padding:0}
+#sceneExit svg{width:18px;height:18px}
+#app .table-header #sceneExit{width:32px;height:32px;padding:0}
 .table-header #diceJournalToggle{font-weight:600;background:var(--raised);border-color:var(--border);color:var(--text)}
 .table-header #diceJournalToggle svg{color:var(--accent)}
 .table-header #diceJournalToggle:is(:hover,[aria-expanded=true]){background:var(--selected);border-color:var(--accent-border)}
 @media(max-width:940px){.table-header #diceJournalToggle{width:32px;padding:0}.table-header #diceJournalToggle span{display:none}}
 .table-header .vision-menu>summary{font-size:12px;font-weight:500;max-width:140px}
-#app .table-header #connection{width:10px;font-size:0;padding:0;margin-inline:5px}
-#app .table-header #connection:not(.connected){color:var(--warning);font-size:11px;width:auto;max-width:94px;padding-left:12px}
+#app .table-header #connection{width:30px;height:32px;font-size:0;padding:0;cursor:pointer}
+#app .table-header #connection::before{inset-inline-start:50%;transform:translate(-50%,-50%);width:8px;height:8px;background:var(--bad)}
+#app .table-header #connection.connected::before{background:var(--ok)}
+#app .table-header #connection[data-recording]::before{background:#f5c64c}
+#app .table-header #connection[data-recording=active]::before{animation:diagnostic-pulse 2s ease-in-out infinite}
+@keyframes diagnostic-pulse{50%{opacity:.35}}
 #app .table-header .profile-menu summary{padding:0 3px}
 .table-header .profile-menu .header-chevron{display:none}
 .campaign-home-head-actions{flex-wrap:wrap}
@@ -478,7 +481,7 @@
  .table-header .header-menu-content,.table-header .vision-dock{position:fixed;inset:44px 8px auto auto;max-width:calc(100vw - 16px)}
  #campaignMenu .header-menu-content{right:auto;left:8px}
  .campaign-home-head-actions{justify-content:flex-start}
- #app .table-header #connection{margin:0;width:8px}
+ #app .table-header #connection{width:24px}
  #sceneTabs{justify-content:flex-start}
  #sceneTabs .scene-tab{padding-inline:7px}
 }

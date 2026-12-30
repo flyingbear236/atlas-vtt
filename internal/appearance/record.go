@@ -270,8 +270,8 @@ func (c *Catalog) matching(raw constraints) ([]*outfit, constraints, error) {
 	return c.matchingDomains(raw, nil)
 }
 
-// WithOptionalWardrobe shares the immutable catalog data. Brushes can roll
-// game tags without inventing a portrait for an uninstalled wardrobe pack.
+// WithOptionalWardrobe shares the immutable catalog data and allows authored
+// appearances to resolve to a body without clothes when wardrobe is missing.
 func (c *Catalog) WithOptionalWardrobe() *Catalog {
 	if c.optionalWardrobe {
 		return c
@@ -319,10 +319,11 @@ func (c *Catalog) matchingDomains(raw constraints, implicit map[string]bool) ([]
 				candidates = append(candidates, o)
 			}
 		}
-		if len(candidates) == 0 {
+		if len(candidates) == 0 && (!c.optionalWardrobe || len(f["outfit"]) > 0) {
 			return nil, nil, fmt.Errorf("no compatible outfit for appearance %v", raw)
 		}
-	} else if !c.compatible(nil, f) {
+	}
+	if len(candidates) == 0 && !c.compatible(nil, f) {
 		return nil, nil, fmt.Errorf("no compatible biological profile for appearance %v", raw)
 	}
 	for k, ids := range raw {
@@ -397,9 +398,6 @@ func (c *Catalog) materialize(f constraints, seed string, previous *Record) (*Re
 }
 
 func (c *Catalog) materializeMatched(remaining constraints, candidates []*outfit, seed string, previous *Record) (*Record, error) {
-	if c.optionalWardrobe && len(candidates) == 0 && remaining.requiresOutfit() && !slices.Contains(remaining["outfit"], "none") {
-		return nil, nil
-	}
 	var err error
 	tags := make(map[string]string, len(semanticTags))
 	candidates, err = c.selectTags(biologyTags, remaining, candidates, tags, seed)

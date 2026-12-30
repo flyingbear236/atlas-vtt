@@ -135,7 +135,7 @@ func (r EffectiveRegistry) generateAppearance(raw any, seed string) (*appearance
 	if err != nil {
 		return nil, err
 	}
-	return catalog.Generate(raw, seed)
+	return catalog.WithOptionalWardrobe().Generate(raw, seed)
 }
 
 func (r RulesetRegistry) checkAppearance(raw any) error {
@@ -143,7 +143,7 @@ func (r RulesetRegistry) checkAppearance(raw any) error {
 	if err != nil {
 		return err
 	}
-	return catalog.Check(raw)
+	return catalog.WithOptionalWardrobe().Check(raw)
 }
 
 func (r EffectiveRegistry) presetAppearance(p *CharacterPresetDefinition, seed string) *appearanceRecord {
@@ -154,11 +154,11 @@ func (r EffectiveRegistry) presetAppearance(p *CharacterPresetDefinition, seed s
 	// Saved rulesets can outlive an installed appearance pack.
 	record, err := r.generateAppearance(raw, seed)
 	if fields, ok := raw.(map[string]any); err != nil && ok {
-		// Keep the biological constraints when a saved outfit or profession
-		// disappears. Authoring still validates the full declaration.
-		fallback := make(map[string]any)
+		// Keep the biological constraints if a saved wardrobe has changed
+		// and its installed assets no longer match the original declaration.
+		fallback := map[string]any{"outfit": "none"}
 		for key, value := range fields {
-			if key != "era" && key != "profession" && (key != "outfit" || value == "none") {
+			if key != "era" && key != "profession" && key != "outfit" {
 				fallback[key] = value
 			}
 		}
@@ -172,7 +172,7 @@ func (r EffectiveRegistry) previewAppearance(p *CharacterPresetDefinition) *appe
 		if t, ok := plan.presets[p.ID]; ok {
 			catalog, err := activeAppearance(r.appearance)
 			if err == nil {
-				_, record, _, err := catalog.ResolveGameTags(p.Source.Values()["appearance"], t.tags, plan.domains, "preset:"+p.ID, false)
+				_, record, _, err := catalog.WithOptionalWardrobe().ResolveGameTags(p.Source.Values()["appearance"], t.tags, plan.domains, "preset:"+p.ID, false)
 				if err == nil {
 					return record
 				}

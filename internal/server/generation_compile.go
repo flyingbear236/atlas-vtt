@@ -276,7 +276,7 @@ func (s *RulesetSnapshot) compileGeneration(check bool) error {
 					return err
 				}
 			}
-			if _, _, _, err = catalog.ResolveGameTags(f["appearance"], t.tags, g.domains, "check", false); err != nil {
+			if _, _, _, err = catalog.WithOptionalWardrobe().ResolveGameTags(f["appearance"], t.tags, g.domains, "check", false); err != nil {
 				return fmt.Errorf("preset.%s: %w", id, err)
 			}
 		}

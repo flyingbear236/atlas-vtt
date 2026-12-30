@@ -2,7 +2,7 @@ import {diag} from '../diagnostics/diagnostic-journal.js';
 import {popupClose} from '../ui/popup-close.js';
 import {ROLL_ANIMATION_TIMEOUT_MS} from './dice-renderer.js';
 import {outcomeLines} from '../actions/action-outcomes.js';
-import {checkHistory,poolHistory} from '../actions/roll-hud.js';
+import {checkHistory,checkSummary,poolHistory} from '../actions/roll-hud.js';
 export {ROLL_ANIMATION_TIMEOUT_MS};
 export const DICE_SIDES=[4,6,8,10,12,20];
 export const MAX_DICE_COUNT=100;
@@ -253,19 +253,27 @@ function appendActionOutcomes(container,event){
   }
 }
 
-function actionOverlayText(event){return (event.messages||[]).filter(Boolean).join(' · ');}
+const hasCheck=event=>event.namedRolls?.some(r=>r.check);
+function actionOverlayText(event){
+ return (event.messages||[]).filter(text=>text&&!event.outcomes?.some(outcome=>outcome.message===text)).join(' · ');
+}
 function actionOverlayDuration(text,event){
   const length=(event.outcomes||[]).reduce((size,outcome)=>size+outcome.name.length+(outcome.message?.length||0),text.length);
   return Math.min(5000,Math.max(3000,1800+length*35));
 }
 
-function appendActionOverlayTitle(container,event){
-  const title=document.createElement('strong');
+function appendActionOverlayTitle(container,event,openJournal){
+  const title=document.createElement(event.actionExecution?'button':'strong');
   title.className='dice-overlay-title';
   const full=event.actionName||'Действие',mode=event.modeName;
   const name=mode&&full.endsWith(' · '+mode)?full.slice(0,-mode.length-3):full;
   const suffix=mode&&mode.toLowerCase(),lower=name.toLowerCase();
   title.textContent=suffix&&(lower===suffix||lower.endsWith(' '+suffix))?name:full;
+  if(event.actionExecution){
+    title.type='button';title.title='В журнал';
+    title.setAttribute('aria-label','В журнал · '+title.textContent);
+    title.onclick=openJournal;
+  }
   container.append(title);
 }
 // Prefer the verified numeric components of the preview; effects depending on
@@ -481,7 +489,7 @@ export class DiceRuntime {
     // An action may emit messages without ever rolling. Show its first
     // announcement once; subsequent streamed messages update the same notice.
     const hasMessages=(event.messages||[]).some(Boolean);
-    const hasOutcomes=!!event.outcomes?.length||event.namedRolls?.some(r=>r.check);
+    const hasOutcomes=!!event.outcomes?.length||hasCheck(event);
     const ordinaryNotice=message?.type==='actionMessage'&&hasMessages||!hasMessages&&changes?.length>0;
     const notice=!event.roll&&(hasOutcomes?!replayed:ordinaryNotice);
     if(notice&&!this.liveActionNotices.has(event.id)){
@@ -616,6 +624,7 @@ export class DiceRuntime {
   }
   #closeOverlay(card){
     clearTimeout(card.timer);card.timer=null;
+    card.clearMarks?.();card.clearMarks=null;
     card.countdown?.cancel();card.countdown=null;card.progress=null;
     card.actionId='';card.hovered=false;card.entryPoint=null;card.node.hidden=true;
     card.node.classList.remove('dice-total-animate');
@@ -627,6 +636,8 @@ export class DiceRuntime {
     if(this.heldOverlay)this.#closeOverlay(this.heldOverlay);
   }
   #openOverlay(actionId,keepPrevious=false){
+    if(actionId&&this.heldOverlay?.actionId===actionId)this.#closeOverlay(this.heldOverlay);
+    if(actionId&&this.overlayCard.actionId===actionId)this.#closeOverlay(this.overlayCard);
     if((keepPrevious||this.overlayCard.hovered)&&!this.overlay.hidden){
       // Keep one previous result while showing the next card.
       if(this.heldOverlay)this.#closeOverlay(this.heldOverlay);
@@ -647,12 +658,22 @@ export class DiceRuntime {
     track.append(fill);card.node.append(content,close,track);card.progress=fill;
     return content;
   }
+  #actionDetails(card,container,event){
+    appendActionOverlayTitle(container,event,()=>{
+      this.#closeOverlay(card);
+      this.root.diceUI.setJournal(true);
+      this.entries.querySelector(`[data-event-id="${CSS.escape(event.id)}"]`)?.scrollIntoView?.({block:'nearest'});
+    });
+    appendActionOutcomes(container,event);
+    const text=actionOverlayText(event);
+    this.#updateOverlayMessage(container,text);
+    return text;
+  }
   #afterVisuals(event,notify,show){
     const generation=this.presentationGeneration;
     const finish=allowed=>{
       if(allowed===false||generation!==this.presentationGeneration||!this.sceneId||event.sceneId!==this.sceneId)return;
-      if(this.#shouldAnimate(event)||event.userId===this.userId)show();
-      else if(event.namedRolls?.some(r=>r.check))this.presentCheck?.(event);
+      if(this.#shouldAnimate(event)||event.userId===this.userId||hasCheck(event))show();
       if(notify)this.onActionPresented(event.id);
     };
     if(!notify)return finish(true);
@@ -667,7 +688,7 @@ export class DiceRuntime {
       if(generation!==this.presentationGeneration||sceneId!==this.sceneId)return;
       let card;
       if(this.#shouldAnimate(event)||event.userId===this.userId){
-        if(event.roll)card=this.#renderTotal(event,animated,keepPrevious);
+        if(event.roll||hasCheck(event))card=this.#renderTotal(event,animated,keepPrevious);
         else if(event.outcomes?.length||event.messages?.some(Boolean))card=this.#renderNotice(event,keepPrevious);
       }
       this.onActionPresented(event.id);
@@ -708,19 +729,13 @@ export class DiceRuntime {
     return this.#afterVisuals(event,notify,()=>this.#renderNotice(notify?this.events.find(row=>row.id===event.id)||event:event));
   }
   #renderNotice(event,keepPrevious){
-    if(this.presentCheck&&event.namedRolls?.some(r=>r.check)){
-      this.presentCheck(event);
-      return;
-    }
+    if(hasCheck(event))return this.#renderTotal(event,false,keepPrevious);
     const card=this.#openOverlay(event.id,keepPrevious);
     this.overlay.classList.remove('dice-total-animate');
     this.overlay.classList.add('dice-message-only');
     this.overlay.classList.remove('dice-action-roll');
     const content=this.#createOverlayContent(card);
-    appendActionOverlayTitle(content,event);
-    appendActionOutcomes(content,event);
-    const text=actionOverlayText(event);
-    this.#updateOverlayMessage(content,text);
+    const text=this.#actionDetails(card,content,event);
     if(!text&&!event.outcomes?.length&&event.changes?.length){
       const details=document.createElement('div');details.className='dice-overlay-message';
       details.textContent=event.changes.slice(0,3).map(change=>
@@ -742,18 +757,23 @@ export class DiceRuntime {
     const card=this.#openOverlay(current.actionExecution?current.id:'',keepPrevious);
     this.overlay.classList.remove('dice-message-only');
     this.overlay.classList.toggle('dice-action-roll',!!current.actionExecution);
-    const total=document.createElement('strong');total.textContent=current.rollTotalText??numberText(current.total);
-    const formula=document.createElement('small');formula.className='dice-overlay-formula';formula.textContent=current.roll?.info?.pool?poolHistory(current.roll.info).join(' · '):numericRollFormula(current,preview);
+    const check=hasCheck(current)?checkSummary(current):null;
+    const total=document.createElement('strong');total.textContent=current.rollTotalText??numberText(current.total??check?.die?.total);
+    const formula=document.createElement('small');formula.className='dice-overlay-formula';
+    formula.textContent=current.roll?.info?.pool?poolHistory(current.roll.info).join(' · '):check?.formula||numericRollFormula(current,preview);
     let duration=animated?1900:1300;
     if(current.actionExecution){
-      if(current.namedRolls?.some(r=>r.check))this.presentCheck?.(current);
       const content=this.#createOverlayContent(card);
-      const message=actionOverlayText(current);
       const result=document.createElement('div');result.className='dice-overlay-result';result.append(total,formula);
       const details=document.createElement('div');details.className='dice-overlay-details';
-      appendActionOverlayTitle(details,current);
-      appendActionOutcomes(details,current);
-      this.#updateOverlayMessage(details,message);
+      const message=this.#actionDetails(card,details,current);
+      if(check){
+        card.clearMarks=this.markCheck?.(current);
+        if(check.lines.length){
+          const summary=document.createElement('small');summary.textContent=check.lines.join(' · ');
+          details.append(summary);
+        }
+      }
       content.append(result,details);
       duration=actionOverlayDuration(message,current);
     }else{

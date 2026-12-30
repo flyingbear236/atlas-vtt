@@ -86,13 +86,6 @@
 .media-library [data-ui=splitResize]{touch-action:none}
 .media-library .media-message:empty{display:none}
 .media-library .media-message{font-size:11px;overflow-wrap:anywhere;max-height:3em;overflow:auto}
-.media-library .media-dropzone{display:flex;align-items:stretch;padding:4px;gap:3px;border:1px dashed var(--strong-border);background:var(--inset);border-radius:8px;color:var(--muted)}
-.media-library .media-dropzone:is(:hover,.dragging){border-color:var(--accent);color:var(--text)}
-.media-library .media-dropzone.dragging{background:var(--selected)}
-.media-library .media-dropzone button{display:flex;align-items:center;justify-content:center;gap:6px;padding:7px 5px;font-size:12px;line-height:1.2;white-space:normal}
-.media-library .media-dropzone button:first-child{flex:1}
-.media-library .media-dropzone button:nth-child(2){background:var(--raised);border:1px solid var(--border);padding-inline:9px}
-.media-library .media-dropzone button:hover{color:var(--accent)}
 .media-library .media-picker-title{padding:10px 10px 0}
 .media-library .media-picker-confirm{font-size:13px;font-weight:700;min-height:34px;background:var(--selected);color:var(--accent)}
 .media-dialog .media-head{display:flex;align-items:center;gap:8px;overflow-wrap:anywhere}

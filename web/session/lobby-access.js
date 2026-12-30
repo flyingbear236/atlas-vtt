@@ -415,7 +415,7 @@ export function bindAccess({fetch, toast, changed, preview}) {
 
   function copyInvites(items) {
     if (!items.length) return;
-    return copyText(items.map(item => `${campaign(item.session)?.name} · № ${item.token.slice(-6)}\n${invitationURL(origin,item.session,item.token)}\nПароль: ${item.password}`).join('\n\n'),toast);
+    return copyText(items.map(item => invitationURL(origin,item.session,item.token)).join('\n'),toast);
   }
 
   function changeInvites(items, operation) {

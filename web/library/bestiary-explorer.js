@@ -78,18 +78,20 @@ export function catalogue(entries,dirs,tab,{floors={},byFloor=true,flat=false,gr
  if(tab==='heroes')root.count=items.length;
  return {nodes,root,items,labels};
 }
-export function searchCatalogue(tree,folder,query,ownerName,recursive=false,order=compare){
+export function searchCatalogue(tree,folder,query,ownerName,recursive=false,order=compare,kind=''){
  const needle=query.trim().toLocaleLowerCase('ru'),node=tree.nodes.get(folder)||tree.root;
+ const matchesKind=e=>kind===(e.brush?'brush':e.preset?'template':'character');
  if(!needle&&(!recursive||!node.children.length)){
-  return {folders:recursive?[]:node.children,items:order===compare?node.items:[...node.items].sort(order)};
+  const items=kind?node.items.filter(matchesKind):node.items;
+  return {folders:recursive?[]:node.children,items:order===compare?items:[...items].sort(order)};
  }
  const scope=[];
  function visit(n){for(const e of n.items)scope.push(e);for(const child of n.children)visit(child);}
  // The root index contains each player character only once, even with multiple owners.
  const nested=recursive&&node!==tree.root;
  if(nested)visit(node);
- const items=(nested?scope:tree.items).filter(e=>!needle||[e.name,e.description,e.folder,e.floorName,e.presetName,e.brushName,...e.templates||[],...Object.values(e.tags||{}),...(e.ownerIds||[]).map(ownerName)]
-  .join(' ').toLocaleLowerCase('ru').includes(needle));
+ const items=(nested?scope:tree.items).filter(e=>(!kind||matchesKind(e))&&(!needle||[e.name,e.description,e.folder,e.floorName,e.presetName,e.brushName,...e.templates||[],...Object.values(e.tags||{}),...(e.ownerIds||[]).map(ownerName)]
+  .join(' ').toLocaleLowerCase('ru').includes(needle)));
  return {folders:[],items:items.sort(order)};
 }
 export class BestiaryExplorer {

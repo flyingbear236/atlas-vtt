@@ -195,7 +195,9 @@ export class SceneTreeRuntime{
     for(const [field,title,description] of [['opacity','Сверху','Непрозрачность текущего этажа при просмотре с него'],['opacityWhenViewedFromBelow','Снизу','Непрозрачность этого этажа при просмотре нижнего']]){
       const item=document.createElement('label');item.textContent=title;item.title=description;const value=text('output','',`${Math.round((floor[field]??1)*100)}%`),slider=document.createElement('input');slider.type='range';slider.min='0';slider.max='100';slider.value=String(Math.round((floor[field]??1)*100));slider.oninput=()=>{value.textContent=`${slider.value}%`;};slider.onchange=()=>this.queue('floorUpdate',{floor:{id:floor.id},floorProperties:{[field]:Number(slider.value)/100}});item.append(value,slider,text('small','',description));vis.append(item);
     }head.append(toggleVisibility);
-    this.rowContext(head,[['Переименовать',rename],['Поднять этаж',()=>this.shiftFloor(floor,1)],['Опустить этаж',()=>this.shiftFloor(floor,-1)],null,['Добавить визуальный слой',()=>this.createLayer(floor.id)],null,['Удалить этаж',()=>{if(confirm(`Удалить этаж «${floor.name}»?`))this.queue('floorDelete',{floor:{id:floor.id}});}]]);
+    this.rowContext(head,[['Переименовать',rename],['Поднять этаж',()=>this.shiftFloor(floor,1)],['Опустить этаж',()=>this.shiftFloor(floor,-1)],null,
+      ...(Object.keys(this.state.floors).length<2?[['Создать этаж',()=>this.createFloor()]]:[]),
+      ['Добавить визуальный слой',()=>this.createLayer(floor.id)],null,['Удалить этаж',()=>{if(confirm(`Удалить этаж «${floor.name}»?`))this.queue('floorDelete',{floor:{id:floor.id}});}]]);
     section.append(head,vis);
     if(expanded){const content=text('div','tree-floor-content',''),layers=[...orderedLayers(this.state,floor.id)].reverse();for(let index=0;index<=layers.length;index++){content.append(this.layerSlot(floor.id,index));if(index<layers.length)content.append(this.layerNode(layers[index],selectedElement,index));}section.append(content);}return section;
   }

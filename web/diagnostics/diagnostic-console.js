@@ -15,14 +15,11 @@ if(button&&panel&&level&&view&&output&&capture&&filter){
  function render(){if(timer!==null)clearTimeout(timer);timer=null;if(!dirty)return;dirty=false;const count=journal.problemTotal,critical=journal.errors.length+journal.errors.evicted;const delta=count-seen;button.textContent=delta>0?`Диагностика · ${Math.min(delta,999)}${delta>999?'+':''}`:'Диагностика';button.classList.toggle('has-errors',critical>seenCritical);button.classList.toggle('has-problems',delta>0&&critical<=seenCritical);if(!panel.open)return;seen=count;seenCritical=critical;button.textContent='Диагностика';button.classList.remove('has-errors','has-problems');const ring=view.value==='errors'?journal.errors:view.value==='problems'?journal.problems:view.value==='contexts'?journal.contexts:journal.events;const lines=ring.filteredValues(500,filter.value);const atEnd=output.scrollHeight-output.scrollTop-output.clientHeight<25;output.textContent=lines.length?lines.join(view.value==='contexts'?'\n\n---\n\n':'\n'):'Событий пока нет.';if(atEnd)output.scrollTop=output.scrollHeight;refreshStatus();}
  function schedule(){dirty=true;if(timer===null)timer=setTimeout(render,250);}
  journal.onChange=problem=>{if(problem||panel.open)schedule();};
- function toggle(){if(panel.open){panel.close();return;}panel.showModal();button.setAttribute('aria-expanded','true');watchStatus();dirty=true;render();}
+ function toggle(){if(panel.open){panel.close();return;}level.value=journal.level;capture.value=journal.capture;panel.showModal();button.setAttribute('aria-expanded','true');watchStatus();dirty=true;render();}
  button.onclick=toggle;panel.addEventListener('close',()=>{stopStatus();button.setAttribute('aria-expanded','false');});document.getElementById('technicalLogClose').onclick=()=>panel.close();
  document.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.shiftKey&&event.code==='KeyL'&&!event.repeat){event.preventDefault();event.stopPropagation();toggle();}},true);
  level.onchange=()=>{journal.setLevel(level.value);try{localStorage.setItem('atlas-diagnostic-level',level.value);}catch{}diag('info','diagnostics.level_changed',{level:level.value});schedule();};
  capture.onchange=()=>{journal.setCapture(capture.value);try{localStorage.setItem('atlas-diagnostic-capture',capture.value);}catch{}diag('info','diagnostics.capture_changed',{capture:capture.value});schedule();};view.onchange=filter.onchange=schedule;
  const download=()=>{window.dispatchEvent(new Event('atlas-diagnostic-export'));downloadDiagnosticText(journal.exportText());};
- for(const id of ['technicalLogDownload','headerLogDownload','profileLogDownload']){
-  const control=document.getElementById(id);
-  if(control)control.onclick=download;
- }
+ document.getElementById('technicalLogDownload').onclick=download;
 }

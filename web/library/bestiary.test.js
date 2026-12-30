@@ -16,6 +16,17 @@ const entries=[
  {id:'base',key:'p:boar',name:'Кабан',persistent:true,mode:'copy'}
 ];
 
+test('collection type filter combines with nested folders and search and keeps brushes separate',()=>{
+ const brush={id:'pack',name:'Волчья стая',brush:true,folder:'Лес'};
+ const tree=catalogue([...entries,brush],[],'collection');
+ const find=(kind,folder='',query='',recursive=true)=>searchCatalogue(tree,folder,query,String,recursive,undefined,kind).items;
+ assert.deepEqual(find('template'),[entries[0]]);
+ assert.deepEqual(find('character','','рыц'),[entries[1]]);
+ assert.deepEqual(find('brush','Лес','',false),[brush]);
+ assert.deepEqual(find('template','Лес','стая'),[]);
+ assert.ok(find('').includes(brush));
+});
+
 test('brush rows never enter point placement and retain their own recipe when mixed',()=>{
  const brush={id:'a',name:'Патруль',brush:true,folder:'Мир/Город',recipe:{
   mode:'weight',entries:[{presetId:'base',weight:3},{presetId:'wolf',weight:1,fixed:true}],overrides:{tags:{gender:'female'},chance:{lucky:.25}}

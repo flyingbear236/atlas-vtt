@@ -59,7 +59,7 @@ tags = { species = "cat" }
 name = "Помощник"
 appearance = { profession = "missing_profession", outfit = "missing:coat" }
 `
-	snapshot, err := compileRulesetFiles(map[string]string{"brush.toml": src}, false)
+	snapshot, err := CompileRulesetFiles(map[string]string{"brush.toml": src})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,11 +86,13 @@ appearance = { profession = "missing_profession", outfit = "missing:coat" }
 		got[ch.PresetID] = ch
 	}
 	op := got["operator"]
-	if len(got) != 3 || op.Appearance != nil || got["assistant"].Appearance != nil || got["skeleton"].Appearance == nil || op.Generation.tag("species") != "cat" {
+	assistant := got["assistant"].Appearance
+	if len(got) != 3 || op.Appearance == nil || op.Appearance.Tag("species") != "cat" || op.Appearance.Tag("outfit") != "none" ||
+		assistant == nil || assistant.Tag("outfit") != "none" || got["skeleton"].Appearance == nil || op.Generation.tag("species") != "cat" {
 		t.Fatal(got)
 	}
-	if _, err := ss.describeGeneration(r, "operator", GenerationOverrides{}, false); err == nil {
-		t.Fatal("brush changed the shared catalog")
+	if _, err := ss.describeGeneration(r, "operator", GenerationOverrides{}, false); err != nil {
+		t.Fatal(err)
 	}
 	b.Overrides.Exclude = []string{"coward"}
 	if _, err := ss.calculateBrush(r, b, false); err == nil {

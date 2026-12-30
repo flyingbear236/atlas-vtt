@@ -96,13 +96,14 @@ test('roll cards show the current roll, explained outcomes, and the counter for 
  show({...row,stepKind:'help',version:4,help:[{...help,initiator:'Мира',effect:'reply',early:true,targets}]});
  assert.ok(texts(card).includes('Заявить · Страж №2'));
  assert.deepEqual(hud.cards.get(row.id).labels.map(mark=>[mark.id,mark.text]),[['left','№1'],['right','№2']]);
- hud.present({id:'result',actionName:'Короткий лук',namedRolls:[
+ const clearMarks=hud.markResult({id:'result',actionName:'Короткий лук',portraits:{target:'zombie'},namedRolls:[
   {name:'Стойкость нежити · Телосложение',check:{sides:[{name:'Зомби',label:'Телосложение',total:11,selected:8,modifier:3}],threshold:10}}
  ],outcomes:[{name:'Стойкость помогла',message:'У цели остаётся 1 хит.'}]});
  t.after(()=>hud.reset());
- const result=texts(hud.cards.get('result').node);
- assert.ok(result.includes('Стойкость нежити · Телосложение'));
- assert.ok(result.includes('У цели остаётся 1 хит.'));
+ assert.equal(hud.cards.has('result'),false);
+ assert.equal(hud.cards.get(row.id).node,card);
+ assert.deepEqual([...hud.resultMarks][0].labels.map(mark=>[mark.id,mark.text]),[['zombie','Порог · 10']]);
+ clearMarks();assert.equal(hud.resultMarks.size,0);
 });
 
 test('a roll card moves by its header independently of the stack and keeps its position on redraw',t=>{

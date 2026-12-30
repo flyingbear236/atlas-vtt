@@ -341,6 +341,7 @@ func (ss *Session) describeGeneration(r EffectiveRegistry, key string, o Generat
 	if err != nil {
 		return nil, err
 	}
+	cat = cat.WithOptionalWardrobe()
 	if err = t.checkExclusions(cat, values["appearance"], domains, plan, o); err != nil {
 		return nil, err
 	}

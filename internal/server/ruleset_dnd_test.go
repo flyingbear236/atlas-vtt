@@ -920,12 +920,6 @@ func TestWorkingDNDAppearance(t *testing.T) {
 		}
 	}
 
-	t.Run("missing required pack", func(t *testing.T) {
-		delete(files, "appearance/atlas-appearance-medieval-guard.json")
-		if _, err := importWorkingDND(t, f, files); err == nil || !strings.Contains(err.Error(), "atlas.medieval.guard") {
-			t.Fatal("import must report the missing guard pack", err)
-		}
-	})
 	t.Run("browser", func(t *testing.T) {
 		chrome := os.Getenv("ATLAS_CHROME")
 		if chrome == "" {
@@ -935,6 +929,45 @@ func TestWorkingDNDAppearance(t *testing.T) {
 		defer host.Close()
 		runRulesetBrowser(t, chrome, host.URL, gm, dndAppearanceBrowser)
 	})
+}
+
+func TestWorkingDNDTOMLWithoutWardrobe(t *testing.T) {
+	name := filepath.Base(workingDNDPath)
+	source := r1Read(t, workingDNDPath)
+	archive, err := plainArchive(t, map[string][]byte{name: []byte(source)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := &Session{RegistryRevision: 1, CharacterRevision: 1, Ruleset: RulesetSnapshot{Registry: emptyRulesetRegistry()}}
+	opts := portable.ImportOptions{Mode: "selected", SelectedFiles: []string{name}}
+	if issues, incomplete := diagnosePortableImport(base, archive, opts); len(issues) != 0 || incomplete {
+		t.Fatalf("TOML preview blocked: %v", issues)
+	}
+	result, err := buildPortableImportCandidate(context.Background(), base, archive, opts, t.TempDir(), nil, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	warnings := appendAppearanceWarnings(nil, result.Ruleset)
+	if !slices.ContainsFunc(warnings, func(w portableImportIssue) bool {
+		return w.File == name && strings.Contains(w.Message, "character.iska") && strings.Contains(w.Message, "atlas.medieval.bandit:nightshade")
+	}) || result.Ruleset.Files[name].Source != source {
+		t.Fatalf("missing wardrobe warning or lost source: %v", warnings)
+	}
+	if r := result.Characters["iska"].Appearance; r == nil || r.Outfit != "" || r.Tag("species") != "human" || r.Tag("gender") != "female" {
+		t.Fatalf("Iska lost her authored appearance: %+v", r)
+	}
+	registry, err := MergeDefinitionRegistries(DefinitionRegistries{Ruleset: result.Ruleset.Registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	harpy := registry.Presets["harpy"]
+	if r := registry.previewAppearance(&harpy); r == nil || r.Outfit != "" || r.Tag("variation") != "bronze" {
+		t.Fatalf("harpy preview lost its appearance: %+v", r)
+	}
+	bandit, err := registry.GenerateCharacter("npc", "bandit", GenerationOverrides{}, "bandit")
+	if r := bandit.Appearance; err != nil || r == nil || r.Outfit != "" || r.Tag("species") != "human" {
+		t.Fatalf("bandit lost its appearance: %+v, %v", r, err)
+	}
 }
 
 const dndAppearanceBrowser = `async () => {

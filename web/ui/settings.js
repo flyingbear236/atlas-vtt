@@ -1,7 +1,7 @@
 import {navigation,pageMarkup,drawFovPreview,tabs} from './settings-pages.js';
 import {settingsOf} from '../map/map-tools.js';
 import {current,accent,applyAppearance,saveAppearance} from '../themes/theme.js';
-import {SettingsRecording,downloadReport} from '../diagnostics/settings-recording.js';
+import {SettingsRecording} from '../diagnostics/settings-recording.js';
 import {defaultGlowColor} from '../scene/defaults.js';
 import {setTokenSilhouette,tokenSilhouette} from '../characters/appearance.js';
 
@@ -196,7 +196,7 @@ export class SettingsCenter {
    members:Object.values(state?.members||{}).filter(m=>!m.revoked).map(m=>({name:m.name,role:m.gm||m.role==='gm'?'ГМ':'Игрок'})),
    theme:current.id,accent:accent?.id||'',diceAnimation:this.dice.animation.value!=='off',effectOverlay:this.effectMode(),
    avatarDetails:this.avatarDetails,silhouette:this.silhouetteDraft??tokenSilhouette(),
-   ...r.options,trafficReady:this.npc.report?.traffic&&r.completedNPC===this.npc.startedAt,
+   ...(r.record||r.options),trafficReady:this.npc.report?.traffic&&r.completedNPC===this.npc.startedAt,
    cpuReady:this.npc.profile&&r.completedNPC===this.npc.startedAt,
    cache:$('imageCacheBudget').value,continuous:$('continuous').checked,maskMode:f.maskMode,maskQuality:f.maskQuality,
    prediction:f.prediction?'on':'off',incomingDelay:f.delay,incomingJitter:f.jitter,incomingBatch:f.batch,
@@ -370,8 +370,8 @@ export class SettingsCenter {
      this.definitions.editFromLibrary('stat',id);
      return;
     }
-    case 'record':r.toggle();break;
-    case 'downloadReport':downloadReport(r.lastReport);return;
+    case 'record':r.toggle();return;
+    case 'downloadReport':r.download();return;
     case 'viewReport':r.showReport=!r.showReport;break;
     case 'resetRecord':r.reset();break;
     case 'mark':case 'stageMark':r.mark(key==='stageMark');this.status('Отметка добавлена');return;

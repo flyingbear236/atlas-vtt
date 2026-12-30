@@ -65,6 +65,7 @@
  .search-box input{width:100%;padding:0;margin:0;border:0;outline:none;background:transparent;color:var(--text)}
  .search-box input::placeholder{color:var(--explorer-faint,var(--muted))}
  .explorer-tools select{width:108px;padding:0 4px;cursor:pointer;color:var(--explorer-order,var(--text));margin:0}
+ .explorer-tools select[data-ui=kind]{width:116px}
  .explorer-tools button{border:1px solid var(--explorer-control,var(--edge));width:30px;padding:0;color:var(--muted)}
  .explorer-tools button:last-child,.explorer-tools [data-ui=uploadSlot]{margin-left:-5px}
  [data-ui=uploadSlot]{display:flex}
@@ -101,9 +102,13 @@
  .footer-actions button.icon{width:31px;color:var(--text)}
  .footer-actions button.danger{color:var(--bad)}
  .footer-actions svg{width:15px}
- .footer-actions .media-dropzone{flex:1;min-width:0;padding:0;border:none;height:100%}
- .media-dropzone span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
- .media-dropzone.dragging button{border:1px dashed var(--accent);color:var(--accent)}
+ .media-dropzone{display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:6px}
+ .media-dropzone button{min-height:42px;height:auto;padding:6px 12px;border:1px dashed var(--strong-border);border-radius:7px;
+  background:var(--inset);color:var(--muted);white-space:normal;line-height:1.25}
+ .media-dropzone button strong{color:var(--highlight);font-weight:600;white-space:nowrap}
+ .media-dropzone button:last-of-type{min-width:86px}
+ .media-dropzone button:is(:hover,.dragging){border-color:var(--accent);background:var(--selected);color:var(--text)}
+ .media-dropzone+.footer-actions{margin-top:5px}
  .media-message{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;line-height:31px;height:31px}
  .media-message:empty,.media-message:not(:empty)+.media-status{display:none}
  @container explorer (min-width:479px){
@@ -115,6 +120,13 @@
   .explorer-head :is(.icon,.view-menu summary){width:30px}
   .explorer-head,.explorer-tools{gap:7px}
   .explorer-tools button:last-child,.explorer-tools [data-ui=uploadSlot]{margin-left:-7px}
+ }
+ @container explorer (max-width:440px){
+  .explorer-tools:has([data-ui=kind]:not([hidden])){
+   flex-wrap:wrap;height:auto;
+   .search-box{flex-basis:100%}
+   select{flex:1;min-width:0}
+  }
  }
  @container explorer (max-width:344px){
   .explorer-tabs>div svg{display:none}
@@ -147,7 +159,7 @@
 /* Reserve both action rows while the character catalogue is loading. */
 #dockBody .scene-explorer .explorer-foot:empty::before{content:"";display:block;height:64px}
 #mediaLibraryMount.media-picking>.scene-explorer{
- :is(.explorer-tabs,.explorer-context,.tree-pane,.splitter,.footer-actions,.media-status,[data-ui=more],[data-ui=uploadSlot],[data-ui=newFolder]){display:none}
+ :is(.explorer-tabs,.explorer-context,.tree-pane,.splitter,.footer-actions,.media-status,.media-dropzone,[data-ui=more],[data-ui=uploadSlot],[data-ui=newFolder]){display:none}
  .restricted :is(.navigation,.address-frame,[data-ui=favorites]){display:none}
  .restricted{justify-content:flex-end}
  .explorer-head{height:48px;border-bottom:1px solid var(--border)}

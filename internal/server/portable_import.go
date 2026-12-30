@@ -872,7 +872,7 @@ func (s *Server) withPortableImport(w http.ResponseWriter, r *http.Request, appl
 		snapshot.Preview.DraftChanges = archive.Draft.changes
 	}
 	snapshot.Preview.Warnings = portableImportWarnings(archive, snapshot.Preview.MissingMedia)
-	if !apply && archive.selectsOnlyAppearancePacks(opts) {
+	if !apply && snapshot.Ruleset.usesV04() {
 		snapshot.Preview.Warnings = appendAppearanceWarnings(snapshot.Preview.Warnings, snapshot.Ruleset)
 	}
 	if diagnostic := snapshot.Ruleset.executionDiagnostic(); diagnostic != "" {

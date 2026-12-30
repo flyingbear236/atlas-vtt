@@ -7,6 +7,7 @@ import {mediaLayout,folderArt,pickerFolderArt} from './media-layout.js';
 import {viewSize,defaultView,tileView,galleryWindow,returnWindowMs} from './scene-explorer.js';
 import {icon as glyph} from './bestiary-layout.js';
 const special=new Set(['@all','@fav']);
+const mediaImportLimit=4096;
 const collator=new Intl.Collator('ru',{numeric:true,sensitivity:'base'});
 const el=(tag,cls='',text='')=>{const n=document.createElement(tag);n.className=cls;n.textContent=text;return n;};
 const btn=(text,fn,title=text)=>{const n=el('button','subtle',text);n.type='button';n.title=title;n.setAttribute('aria-label',title);n.onclick=fn;return n;};
@@ -18,6 +19,31 @@ export function mediaPasteFolder(folder){return folder==='@all'?'':special.has(f
 const bytes=n=>n>=1048576?`${(n/1048576).toFixed(1)} МиБ`:`${Math.ceil((n||0)/1024)} КиБ`;
 const inFolder=(p,d)=>d?p.startsWith(d+'/'):libraryParent(p)==='';
 const join=(p,n)=>p?p+'/'+n:n;
+export async function readMediaFolders(folders,signal){
+ const paths=new Map();
+ let directories=0;
+ async function visit(entry,parent){
+  signal.throwIfAborted();
+  const path=join(parent,entry.name);
+  if(entry.isFile){
+   if(paths.size===mediaImportLimit)throw new Error('Не более 4096 файлов за импорт');
+   const file=await new Promise((resolve,reject)=>entry.file(resolve,reject));
+   paths.set(file,path);
+  }else if(entry.isDirectory){
+   if(++directories>mediaImportLimit)throw new Error('Не более 4096 папок за импорт');
+   const reader=entry.createReader();
+   for(;;){
+    signal.throwIfAborted();
+    const batch=await new Promise((resolve,reject)=>reader.readEntries(resolve,reject));
+    if(!batch.length)break;
+    for(const child of batch)await visit(child,path);
+   }
+  }
+ }
+ for(const folder of folders)await visit(folder,'');
+ signal.throwIfAborted();
+ return paths;
+}
 export function mediaFilter(files,{folder='@all',query='',sort='name',favorites=[]}={}){
  const words=query.toLocaleLowerCase('ru').trim().split(/\s+/).filter(Boolean);
  const fav=folder==='@fav'?new Set(favorites):null;
@@ -57,14 +83,11 @@ export class CampaignMediaLibrary {
   this.title=el('strong','media-picker-title');this.title.hidden=true;
   this.status=el('small','muted media-message');this.pickerConfirm=btn('Выбрать',()=>this.confirmPicker([...this.selection][0]));
   this.pickerConfirm.className='primary media-picker-confirm';this.pickerConfirm.hidden=true;
-  this.dropzone=this.buildDropzone();
   u.mediaPane.prepend(this.title);
-  u.actions.prepend(this.dropzone);
-  u.uploadSlot.append(this.dropzone.firstElementChild);
+  this.buildDropzone();
   u.footer.prepend(this.status);
   u.close.onclick=u.pickerClose.onclick=()=>this.close();
   u.treeOptions.onclick=()=>treeMenu(u.treeOptions.getBoundingClientRect());
-  u.newFloor.onclick=()=>tree.createFloor();
   u.toggleTree.onclick=()=>{
    const tree=u.treePane.querySelector('.scene-tree');
    if(!u.treePane.hidden)this.treeScroll=tree.scrollTop;
@@ -80,7 +103,7 @@ export class CampaignMediaLibrary {
    const r=u.more.getBoundingClientRect();
    this.tree.menu([[u.treePane.hidden?'Показать дерево':'Скрыть дерево',u.toggleTree.onclick],
     ['Загрузить изображения или ZIP',()=>u.uploadSlot.firstElementChild.click()],
-    ['Загрузить папку',()=>this.dropzone.firstElementChild.click()],
+    ['Загрузить папку',()=>this.folderUpload.click()],
     ['Создать папку',()=>u.newFolder.click(),u.newFolder.disabled],
     ['Вставить',()=>this.pasteFolder(),!this.clipboard.length||this.folder==='@fav'],
     null,['Подсказки',u.help.onclick]],r.right,r.bottom);
@@ -200,6 +223,7 @@ export class CampaignMediaLibrary {
     const u=this.ui;
     u.mediaCount.textContent=u.mediaCount.title=u.mediaMeta.textContent='';
     u.selectAll.disabled=u.paste.disabled=true;u.paste.hidden=false;
+    u.actions.hidden=true;
     u.copySelected.hidden=u.preview.hidden=u.placeSelected.hidden=u.clearSelection.hidden=true;
    }
   }
@@ -251,7 +275,14 @@ export class CampaignMediaLibrary {
  async uploadForPicker(file){const p=this.picker;if(!p||this.busy)return;if(p.restricted){if(!p.onLocalFile)return;this.busy=true;const c=new AbortController();this.operationController=c;this.status.textContent='Подготовка аватара…';try{const asset=await p.onLocalFile(file,c.signal);if(this.picker!==p)return;const catalog=await p.list(c.signal);if(this.picker!==p||c.signal.aborted)return;this.accept(catalog);const entry=this.catalog.files.find(f=>f.assetId===asset.id);if(entry){this.changeFolder('@all');this.choose(entry.path,{});}}catch(e){if(this.picker===p)this.report(e);}finally{this.busy=false;this.operationController=null;}return;}
   const dest=special.has(this.folder)?'':this.folder;this.busy=true;const c=new AbortController();this.operationController=c;this.status.textContent='Загрузка изображения…';try{const result=await this.importRaw([file],dest,c.signal);if(this.picker!==p||!result)return;this.accept(result.catalog);if(result.paths?.length){this.changeFolder(dest);this.choose(result.paths[0],{});}else this.report(new Error(result.issues?.[0]?.message||'Изображение не загружено'));}catch(e){if(this.picker===p)this.report(e);}finally{this.busy=false;this.operationController=null;}
  }
- async importRaw(files,dest,signal){const form=new FormData();for(const f of files){form.append((/\.zip$/i.test(f.name)?'zip:':'file:')+(f.webkitRelativePath||f.name),f,f.name);}return this.request('/import?'+new URLSearchParams({folder:dest}),form,signal);}
+ async importRaw(files,dest,signal,paths){
+  const form=new FormData();
+  for(const file of files){
+   const path=paths?.get(file)||file.webkitRelativePath||file.name;
+   form.append((/\.zip$/i.test(file.name)?'zip:':'file:')+path,file,file.name);
+  }
+  return this.request('/import?'+new URLSearchParams({folder:dest}),form,signal);
+ }
  close(){if(this.picker){this.finishPicker(null);return;}this.closePanel();}
  closeAll(){if(this.picker){this.picker.previous.open=false;this.finishPicker(null);}this.closePanel();if(this.returnTimer)this.discardWindow();}
  updateContext(){if(this.picker){if(this.identity()!==this.lastIdentity||(!this.picker.restricted&&!this.allowed()))this.closeAll();return;}if(!this.allowed())this.closeAll();}
@@ -453,6 +484,7 @@ export class CampaignMediaLibrary {
   u.mediaMeta.textContent=file?file.width+' × '+file.height+' px':path?'Папка':'';
   u.selectAll.disabled=!this.visible.length;
   u.paste.hidden=!!n;u.paste.disabled=!this.clipboard.length||this.folder==='@fav';
+  u.actions.hidden=!n;
   u.copySelected.hidden=u.preview.hidden=u.placeSelected.hidden=!n;
   const files=this.chosenFiles();
   u.preview.disabled=n!==1||files.length!==1;
@@ -545,9 +577,6 @@ export class CampaignMediaLibrary {
   document.addEventListener('pointerup',e=>this.endDrag(e));
   window.addEventListener('blur',()=>this.finishDrag());
   document.addEventListener('pointercancel',e=>{if(this.pointer?.id===e.pointerId)this.finishDrag();});
-  u.mediaPane.ondragover=e=>{if(!this.picker&&e.dataTransfer.types.includes('Files')){e.preventDefault();this.dropzone.classList.add('dragging');}};
-  u.mediaPane.ondragleave=e=>{if(!u.mediaPane.contains(e.relatedTarget))this.dropzone.classList.remove('dragging');};
-  u.mediaPane.ondrop=e=>{if(!this.picker&&e.dataTransfer.files.length)this.dropzone.ondrop(e);};
  }
  endDrag(e){
   const p=this.pointer;if(!p||p.id!==e.pointerId)return;
@@ -569,6 +598,7 @@ export class CampaignMediaLibrary {
   clearTimeout(this.hoverTimer);this.hoverFloor='';
   this.dragPaths=[];this.destination=null;this.marked?.classList.remove('library-drop','drop-dest');this.marked=null;
   this.ghost.hidden=true;this.workspace.classList.remove('media-dragging');
+  this.fileUpload.classList.remove('dragging');this.folderUpload.classList.remove('dragging');
  }
  dragAt(p){
   const node=document.elementFromPoint(p.x,p.y),dest=node?.closest('[data-folder-dest]'),floor=node?.closest('.tree-floor');
@@ -616,21 +646,77 @@ export class CampaignMediaLibrary {
    picker.hidden=true;picker.multiple=true;
    picker.onchange=()=>{submit(picker.files);picker.value='';};
   }
-  const upload=btn('',()=>files.click(),'Загрузить изображения или ZIP');
-  upload.innerHTML=glyph('upload');
-  const folder=btn('',()=>directory.click(),'Загрузить папку с изображениями');
-  folder.innerHTML=glyph('folderUp')+'<span>Загрузить папку</span>';
+  const toolbar=btn('',()=>files.click(),'Загрузить изображения или ZIP');
+  toolbar.innerHTML=glyph('upload');
+  const upload=this.fileUpload=btn('',()=>files.click(),'Перетащите сюда файлы или загрузите');
+  upload.innerHTML=glyph('upload')+'<span>Перетащите сюда файлы <strong>или загрузите</strong></span>';
+  const folder=this.folderUpload=btn('',()=>directory.click(),'Папка для загрузки изображений');
+  folder.innerHTML=glyph('folderUp')+'<span>Папка</span>';
   zone.append(upload,folder,files,directory);
-  zone.ondragover=e=>{
-   if(!e.dataTransfer?.types.includes('Files'))return;
-   e.preventDefault();e.dataTransfer.dropEffect='copy';zone.classList.add('dragging');
-  };
-  zone.ondragleave=e=>{if(!zone.contains(e.relatedTarget))zone.classList.remove('dragging');};
-  zone.ondrop=e=>{
-   e.preventDefault();e.stopPropagation();zone.classList.remove('dragging');
-   submit(e.dataTransfer.files);
-  };
-  return zone;
+  this.ui.uploadSlot.append(toolbar);
+  this.ui.actions.before(zone);
+  this.bindUploadDrop(upload,upload);
+  this.bindUploadDrop(folder,folder,true);
+  this.bindUploadDrop(this.ui.mediaPane,upload);
  }
- async importFiles(files,dest){if(files.length>4096){this.report(new Error('Не более 4096 файлов за импорт'));return;}this.status.textContent='Импорт и подготовка изображений…';await this.run(async (signal,g)=>{const result=await this.importRaw(files,dest,signal);if(signal.aborted||g!==this.generation||!this.opened)return;diag(result.issues?.length?'warn':'info','media.import_completed',{count:result.imported,skipped:result.skipped,changes:result.issues?.length||0,outcome:result.issues?.length?'partial':'success'});this.accept(result.catalog);this.changeFolder(dest);this.status.textContent=`Импортировано: ${result.imported} · пропущено: ${result.skipped}`;if(result.issues?.length){const d=el('dialog','media-dialog'),list=el('div','media-import-issues');this.issuesModal=d;d.append(popupClose(()=>d.close()),el('h3','','Результат импорта'),el('p','',this.status.textContent));for(const i of result.issues)list.append(el('p','',`${i.path}: ${i.message}`));d.append(list,btn('Закрыть',()=>d.close()));d.addEventListener('close',()=>{d.remove();if(this.issuesModal===d)this.issuesModal=null;},{once:true});document.body.append(d);d.showModal();}});}
+ bindUploadDrop(target,button,folders=false){
+  target.ondragover=e=>{
+   if(this.picker||!e.dataTransfer?.types.includes('Files'))return;
+   e.preventDefault();
+   e.dataTransfer.dropEffect=this.busy?'none':'copy';
+   button.classList.toggle('dragging',!this.busy);
+  };
+  target.ondragleave=e=>{if(!target.contains(e.relatedTarget))button.classList.remove('dragging');};
+  target.ondrop=e=>{
+   button.classList.remove('dragging');
+   if(this.picker||!e.dataTransfer?.types.includes('Files'))return;
+   e.preventDefault();e.stopPropagation();
+   if(!this.busy)this.dropUpload(e.dataTransfer,folders);
+  };
+ }
+ dropUpload(transfer,folders){
+  const dest=special.has(this.folder)?'':this.folder;
+  const entries=[...(transfer.items||[])].filter(item=>item.kind==='file').map(item=>item.getAsEntry?.()??item.webkitGetAsEntry?.());
+  if(folders){
+   if(!entries.length||entries.some(entry=>!entry?.isDirectory)){
+    this.report(new Error('Перетащите сюда папку целиком или выберите её кнопкой «Папка».'));
+    return;
+   }
+   return this.run(async (signal,g)=>{
+    this.status.textContent='Чтение папок…';
+    const paths=await readMediaFolders(entries,signal);
+    if(!paths.size)throw new Error('В выбранных папках нет файлов.');
+    await this.uploadFiles(paths.keys(),dest,signal,g,paths);
+   });
+  }
+  if(entries.some(entry=>entry?.isDirectory)){
+   this.report(new Error('Для загрузки папок используйте зону «Папка».'));
+   return;
+  }
+  if(transfer.files.length)return this.importFiles([...transfer.files],dest);
+ }
+ importFiles(files,dest){
+  if(files.length>mediaImportLimit){
+   this.report(new Error('Не более 4096 файлов за импорт'));
+   return;
+  }
+  return this.run((signal,g)=>this.uploadFiles(files,dest,signal,g));
+ }
+ async uploadFiles(files,dest,signal,g,paths){
+  this.status.textContent='Импорт и подготовка изображений…';
+  const result=await this.importRaw(files,dest,signal,paths);
+  if(signal.aborted||g!==this.generation||!this.opened)return;
+  diag(result.issues?.length?'warn':'info','media.import_completed',{count:result.imported,skipped:result.skipped,changes:result.issues?.length||0,outcome:result.issues?.length?'partial':'success'});
+  this.accept(result.catalog);
+  this.changeFolder(dest);
+  this.status.textContent=`Импортировано: ${result.imported} · пропущено: ${result.skipped}`;
+  if(!result.issues?.length)return;
+  const d=el('dialog','media-dialog'),list=el('div','media-import-issues');
+  this.issuesModal=d;
+  d.append(popupClose(()=>d.close()),el('h3','','Результат импорта'),el('p','',this.status.textContent));
+  for(const i of result.issues)list.append(el('p','',`${i.path}: ${i.message}`));
+  d.append(list,btn('Закрыть',()=>d.close()));
+  d.addEventListener('close',()=>{d.remove();if(this.issuesModal===d)this.issuesModal=null;},{once:true});
+  document.body.append(d);d.showModal();
+ }
 }

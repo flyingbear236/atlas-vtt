@@ -340,11 +340,11 @@ func TestBrowserWorkingDNDBardDie(t *testing.T) {
  if(q('.rollbox .choices button'))throw Error('fold left controls');
  await click('.rollbox header button');
  (await wait(primary,'restored bard die')).click();
- await wait(()=>q('.rollbox')?.innerText.includes('Добавлена к6')&&!q('.rollbox .choices .primary'),'resolved HUD');
+ await wait(()=>q('.dice-total-overlay:not([hidden])')?.innerText.includes('Добавлена к6')&&!q('.rollbox .choices .primary'),'resolved check');
  `)
 	capture("atlas-bonus-final")
 	run(`
- await click('.rollbox .choices .quiet');
+ await click('.dice-total-overlay:not([hidden]) .dice-overlay-title');
  await wait(()=>q('#diceJournal')?.textContent.includes('Добавлена к6')&&q('#diceJournal')?.textContent.includes('урона нет'),'accepted save');
  `)
 	capture("atlas-bonus-journal")

@@ -194,6 +194,7 @@ func (r EffectiveRegistry) generateCharacter(instanceID string, p *CharacterPres
 	if err != nil {
 		return c, err
 	}
+	catalog = catalog.WithOptionalWardrobe()
 	var raw any
 	if p.Source != nil {
 		raw = p.Source.Values()["appearance"]
